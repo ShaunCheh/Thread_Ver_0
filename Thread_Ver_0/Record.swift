@@ -49,7 +49,7 @@ struct Record: Codable {
         self.preceding = preceding
     }
     
-    // 转换为JSON字符串
+    /// 转换为JSON字符串，末尾添加;分隔符
     func toJSONString() -> String? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -59,7 +59,8 @@ struct Record: Codable {
             return nil
         }
         
-        return jsonString
+        // 在JSON对象末尾添加分号作为分隔符
+        return jsonString + ";"
     }
 }
 
@@ -134,16 +135,11 @@ class RecordFileWriter {
                 Debugger.log("文件已存在，读取现有内容")
                 content = try String(contentsOf: fileURL, encoding: .utf8)
                 Debugger.log("现有内容字节数: \(content.count)")
-                // 如果文件不为空，添加换行符
-                if !content.isEmpty && !content.hasSuffix("\n") {
-                    content += "\n"
-                    Debugger.log("添加换行符")
-                }
             } else {
                 Debugger.log("文件不存在，将创建新文件")
             }
             
-            // 追加新记录
+            // 追加新记录（jsonString已包含;分隔符，再添加换行符便于阅读）
             content += jsonString + "\n"
             Debugger.log("准备写入，总字节数: \(content.count)")
             

@@ -148,27 +148,31 @@ struct RecordList: View {
                 Debugger.log("📋 文件内容字节数: \(content.count)")
                 Debugger.log("📋 文件内容前100字符: \(String(content.prefix(100)))")
                 
-                // 解析JSON记录
-                let lines = content.components(separatedBy: "\n").filter { !$0.isEmpty }
-                Debugger.log("📋 非空行数: \(lines.count)")
+                // 按分号分割JSON记录（每个Record对象末尾有;分隔符）
+                let jsonObjects = content.components(separatedBy: ";")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                
+                Debugger.log("📋 找到 \(jsonObjects.count) 个JSON对象（按;分割）")
                 
                 var loadedRecords: [Record] = []
                 
-                for (index, line) in lines.enumerated() {
-                    Debugger.log("📋 处理第 \(index + 1) 行，长度: \(line.count)")
+                for (index, jsonString) in jsonObjects.enumerated() {
+                    Debugger.log("📋 处理第 \(index + 1) 个JSON对象，长度: \(jsonString.count)")
+                    Debugger.log("📋 JSON对象前50字符: \(String(jsonString.prefix(50)))")
                     
-                    guard let data = line.data(using: .utf8) else {
-                        Debugger.error("📋 第 \(index + 1) 行无法转换为Data")
+                    guard let data = jsonString.data(using: .utf8) else {
+                        Debugger.error("📋 第 \(index + 1) 个JSON无法转换为Data")
                         continue
                     }
                     
                     do {
                         let record = try JSONDecoder().decode(Record.self, from: data)
                         loadedRecords.append(record)
-                        Debugger.success("📋 第 \(index + 1) 行解析成功: \(record.detail.prefix(20))...")
+                        Debugger.success("📋 第 \(index + 1) 个JSON解析成功: \(record.detail.prefix(20))...")
                     } catch {
-                        Debugger.error("📋 第 \(index + 1) 行解析失败: \(error.localizedDescription)")
-                        Debugger.log("📋 失败的行内容: \(line.prefix(100))")
+                        Debugger.error("📋 第 \(index + 1) 个JSON解析失败: \(error.localizedDescription)")
+                        Debugger.log("📋 失败的JSON内容（前100字符）: \(String(jsonString.prefix(100)))")
                     }
                 }
                 
