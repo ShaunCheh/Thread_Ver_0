@@ -17,20 +17,42 @@ import AppKit
 /// 使用 ViewRepresentable 包装原生视图，一次性绘制所有 EventEntity
 struct EventList: View {
     let records: [Record]
+    let width: CGFloat?                   // 可选的宽度设置
+    let height: CGFloat?                  // 可选的高度设置
+    let showBorder: Bool                  // 是否显示边界
+    
+    /// 初始化 EventList
+    /// - Parameters:
+    ///   - records: 记录数组
+    ///   - width: 可选的宽度设置（nil 则使用视图 bounds 宽度）
+    ///   - height: 可选的高度设置（nil 则使用视图 bounds 高度）
+    ///   - showBorder: 是否显示边界，默认为 true
+    init(records: [Record], width: CGFloat? = nil, height: CGFloat? = nil, showBorder: Bool = true) {
+        self.records = records
+        self.width = width
+        self.height = height
+        self.showBorder = showBorder
+    }
     
     var body: some View {
         #if os(iOS)
-        EventListViewiOS(records: records)
+        EventListViewiOS(records: records, width: width, height: 400, showBorder: showBorder)
             .onAppear {
                 Debugger.log("📋 EventList显示(iOS)，记录数: \(records.count)")
+                Debugger.log("📋 宽度: \(width.map { "\($0)" } ?? "自动")")
+                Debugger.log("📋 高度: \(height.map { "\($0)" } ?? "自动")")
+                Debugger.log("📋 显示边界: \(showBorder)")
                 for (index, record) in records.enumerated() {
                     Debugger.log("📋 EventEntity[\(index)]: \(record.detail.prefix(30))...")
                 }
             }
         #elseif os(macOS)
-        EventListViewMacOS(records: records)
+        EventListViewMacOS(records: records, width: width, height: height, showBorder: showBorder)
             .onAppear {
                 Debugger.log("📋 EventList显示(macOS)，记录数: \(records.count)")
+                Debugger.log("📋 宽度: \(width.map { "\($0)" } ?? "自动")")
+                Debugger.log("📋 高度: \(height.map { "\($0)" } ?? "自动")")
+                Debugger.log("📋 显示边界: \(showBorder)")
                 for (index, record) in records.enumerated() {
                     Debugger.log("📋 EventEntity[\(index)]: \(record.detail.prefix(30))...")
                 }
@@ -47,16 +69,32 @@ struct EventList: View {
 /// 文件路径：Thread_Ver_0/EventList.swift
 struct EventListViewiOS: UIViewRepresentable {
     let records: [Record]
+    let width: CGFloat?
+    let height: CGFloat?
+    let showBorder: Bool
     
     func makeUIView(context: Context) -> EventListDrawView {
+        // 输出屏幕尺寸信息
+        let screen = UIScreen.main
+        Debugger.log("📱 iOS 屏幕尺寸信息:")
+        Debugger.log("📱 屏幕 bounds: width=\(screen.bounds.width), height=\(screen.bounds.height)")
+        Debugger.log("📱 屏幕 nativeBounds: width=\(screen.nativeBounds.width), height=\(screen.nativeBounds.height)")
+        Debugger.log("📱 屏幕 scale: \(screen.scale)")
+        
         let view = EventListDrawView()
         view.records = records
+        view.customWidth = width
+        view.customHeight = height
+        view.showBorder = showBorder
         view.backgroundColor = .clear
         return view
     }
     
     func updateUIView(_ uiView: EventListDrawView, context: Context) {
         uiView.records = records
+        uiView.customWidth = width
+        uiView.customHeight = height
+        uiView.showBorder = showBorder
         uiView.setNeedsDisplay()  // 触发重绘
     }
 }
@@ -68,6 +106,24 @@ class EventListDrawView: UIView {
         didSet {
             // 更新内容大小
             updateContentSize()
+        }
+    }
+    
+    var customWidth: CGFloat? = nil {
+        didSet {
+            setNeedsDisplay()
+        }
+    }
+    
+    var customHeight: CGFloat? = nil {
+        didSet {
+            setNeedsDisplay()
+        }
+    }
+    
+    var showBorder: Bool = false {
+        didSet {
+            setNeedsDisplay()
         }
     }
     
@@ -86,20 +142,46 @@ class EventListDrawView: UIView {
     }
     
     override var intrinsicContentSize: CGSize {
-        return CGSize(width: UIView.noIntrinsicMetric, height: calculateTotalHeight())
+        // 优先使用自定义尺寸，否则使用计算值
+        let width = customWidth ?? UIView.noIntrinsicMetric
+        let height = customHeight ?? calculateTotalHeight()
+        
+        Debugger.log("📱 iOS intrinsicContentSize: width=\(width == UIView.noIntrinsicMetric ? "自动" : "\(width)"), height=\(height)")
+        
+        return CGSize(width: width, height: height)
     }
     
     /// 绘制所有 EventEntity
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
         
+        // 输出屏幕可用区域调试信息
+        Debugger.log("📱 iOS EventList 绘制区域信息:")
+        Debugger.log("📱 视图 bounds: width=\(bounds.width), height=\(bounds.height)")
+        Debugger.log("📱 自定义尺寸: width=\(customWidth.map { "\($0)" } ?? "nil"), height=\(customHeight.map { "\($0)" } ?? "nil")")
+        
+        // 确定绘制区域：根据 customWidth 和 customHeight 构造，或使用 bounds
+        let drawingWidth = customWidth ?? bounds.width
+        let drawingHeight = customHeight ?? bounds.height
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+        
+        Debugger.log("📱 实际绘制区域: width=\(drawingBounds.width), height=\(drawingBounds.height)")
+        
+        // 如果需要显示边界，绘制边框
+        if showBorder {
+            let borderPath = UIBezierPath(rect: drawingBounds)
+            context.setStrokeColor(UIColor.systemBlue.cgColor)
+            context.setLineWidth(2)
+            borderPath.stroke()
+        }
+        
         var yOffset: CGFloat = 12  // 顶部 padding
         
         for (index, record) in records.enumerated() {
             let itemRect = CGRect(
-                x: 12,  // 左边距
-                y: yOffset,
-                width: bounds.width - 24,  // 左右各12px
+                x: drawingBounds.minX + 12,  // 左边距
+                y: drawingBounds.minY + yOffset,
+                width: drawingBounds.width - 24,  // 左右各12px
                 height: EventEntity.itemHeight
             )
             
@@ -122,15 +204,32 @@ class EventListDrawView: UIView {
 /// 文件路径：Thread_Ver_0/EventList.swift
 struct EventListViewMacOS: NSViewRepresentable {
     let records: [Record]
+    let width: CGFloat?
+    let height: CGFloat?
+    let showBorder: Bool
     
     func makeNSView(context: Context) -> EventListDrawViewMac {
+        // 输出屏幕尺寸信息
+        if let screen = NSScreen.main {
+            Debugger.log("💻 macOS 屏幕尺寸信息:")
+            Debugger.log("💻 屏幕 frame: width=\(screen.frame.width), height=\(screen.frame.height)")
+            Debugger.log("💻 屏幕 visibleFrame: width=\(screen.visibleFrame.width), height=\(screen.visibleFrame.height)")
+            Debugger.log("💻 屏幕 backingScaleFactor: \(screen.backingScaleFactor)")
+        }
+        
         let view = EventListDrawViewMac()
         view.records = records
+        view.customWidth = width
+        view.customHeight = height
+        view.showBorder = showBorder
         return view
     }
     
     func updateNSView(_ nsView: EventListDrawViewMac, context: Context) {
         nsView.records = records
+        nsView.customWidth = width
+        nsView.customHeight = height
+        nsView.showBorder = showBorder
         nsView.needsDisplay = true  // 触发重绘
     }
 }
@@ -141,6 +240,24 @@ class EventListDrawViewMac: NSView {
     var records: [Record] = [] {
         didSet {
             updateContentSize()
+        }
+    }
+    
+    var customWidth: CGFloat? = nil {
+        didSet {
+            needsDisplay = true
+        }
+    }
+    
+    var customHeight: CGFloat? = nil {
+        didSet {
+            needsDisplay = true
+        }
+    }
+    
+    var showBorder: Bool = false {
+        didSet {
+            needsDisplay = true
         }
     }
     
@@ -160,7 +277,13 @@ class EventListDrawViewMac: NSView {
     }
     
     override var intrinsicContentSize: NSSize {
-        return NSSize(width: NSView.noIntrinsicMetric, height: calculateTotalHeight())
+        // 优先使用自定义尺寸，否则使用计算值
+        let width = customWidth ?? NSView.noIntrinsicMetric
+        let height = customHeight ?? calculateTotalHeight()
+        
+        Debugger.log("💻 macOS intrinsicContentSize: width=\(width == NSView.noIntrinsicMetric ? "自动" : "\(width)"), height=\(height)")
+        
+        return NSSize(width: width, height: height)
     }
     
     /// 绘制所有 EventEntity
@@ -169,13 +292,33 @@ class EventListDrawViewMac: NSView {
         
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         
+        // 输出屏幕可用区域调试信息
+        Debugger.log("💻 macOS EventList 绘制区域信息:")
+        Debugger.log("💻 视图 bounds: width=\(bounds.width), height=\(bounds.height)")
+        Debugger.log("💻 自定义尺寸: width=\(customWidth.map { "\($0)" } ?? "nil"), height=\(customHeight.map { "\($0)" } ?? "nil")")
+        
+        // 确定绘制区域：根据 customWidth 和 customHeight 构造，或使用 bounds
+        let drawingWidth = customWidth ?? bounds.width
+        let drawingHeight = customHeight ?? bounds.height
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+        
+        Debugger.log("💻 实际绘制区域: width=\(drawingBounds.width), height=\(drawingBounds.height)")
+        
+        // 如果需要显示边界，绘制边框
+        if showBorder {
+            let borderPath = NSBezierPath(rect: drawingBounds)
+            NSColor.systemBlue.setStroke()
+            borderPath.lineWidth = 2
+            borderPath.stroke()
+        }
+        
         var yOffset: CGFloat = 12  // 顶部 padding
         
         for (index, record) in records.enumerated() {
             let itemRect = CGRect(
-                x: 12,  // 左边距
-                y: yOffset,
-                width: bounds.width - 24,  // 左右各12px
+                x: drawingBounds.minX + 12,  // 左边距
+                y: drawingBounds.minY + yOffset,
+                width: drawingBounds.width - 24,  // 左右各12px
                 height: EventEntity.itemHeight
             )
             
