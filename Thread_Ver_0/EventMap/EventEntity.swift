@@ -1,5 +1,5 @@
 //
-//  Item.swift
+//  EventEntity.swift
 //  Thread_Ver_0
 //
 //  Created by Shaun on 2025/10/7.
@@ -13,10 +13,10 @@ import UIKit
 import AppKit
 #endif
 
-/// Item - 纯绘制逻辑类（不是 SwiftUI View）
+/// EventEntity - 纯绘制逻辑类（不是 SwiftUI View）
 /// 负责在给定的 CGRect 区域内绘制单个 Record
 /// 由 ItemList 调用进行批量绘制
-class Item {
+class EventEntity {
     static let itemHeight: CGFloat = 60
     static let itemSpacing: CGFloat = 8
     
