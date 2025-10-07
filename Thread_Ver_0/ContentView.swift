@@ -9,13 +9,106 @@ import SwiftUI
 
 struct ContentView: View {
     var body: some View {
-        VStack {
-            Image(systemName: "globe")
+        TabView {
+            RecordFormView()
+                .tabItem {
+                    Label("记录", systemImage: "square.and.pencil")
+                }
+            
+            FileViewerView()
+                .tabItem {
+                    Label("查看", systemImage: "doc.text")
+                }
+            
+            FileManagerView()
+                .tabItem {
+                    Label("文件", systemImage: "folder.fill")
+                }
+        }
+    }
+}
+
+// MARK: - File Manager View
+struct FileManagerView: View {
+    @ObservedObject var config = Config.shared
+    
+    #if os(iOS)
+    @State private var showingFilePicker = false
+    #endif
+    
+    var body: some View {
+        VStack(spacing: 20) {
+            Image(systemName: "doc.fill")
                 .imageScale(.large)
                 .foregroundStyle(.tint)
-            Text("Hello, world!")
+                .font(.system(size: 50))
+            
+            Text("文件管理器")
+                .font(.title)
+                .fontWeight(.bold)
+            
+            if let filePath = config.selectedFilePath {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("已选择文件:")
+                        .font(.headline)
+                    
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        Text(filePath)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .padding()
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.gray.opacity(0.1))
+                    .cornerRadius(8)
+                    .frame(maxHeight: 100)
+                    
+                    Button(action: {
+                        config.clearFilePath()
+                    }) {
+                        Label("清除选择", systemImage: "xmark.circle.fill")
+                            .foregroundColor(.red)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding()
+            } else {
+                Text("未选择任何文件")
+                    .foregroundColor(.secondary)
+                    .padding()
+            }
+            
+            Button(action: {
+                #if os(macOS)
+                FilePickerManager.selectAndSaveFile()
+                #elseif os(iOS)
+                showingFilePicker = true
+                #endif
+            }) {
+                Label("选择文件", systemImage: "folder.fill")
+                    .font(.headline)
+                    .padding()
+                    .frame(minWidth: 200)
+                    .background(Color.accentColor)
+                    .foregroundColor(.white)
+                    .cornerRadius(10)
+            }
+            .buttonStyle(.plain)
+            
+            Spacer()
         }
         .padding()
+        #if os(macOS)
+        .frame(minWidth: 400, minHeight: 300)
+        #endif
+        #if os(iOS)
+        .sheet(isPresented: $showingFilePicker) {
+            DocumentPicker(isPresented: $showingFilePicker) { url in
+                // DocumentPicker已经处理了文件复制和权限，直接使用路径
+                Config.shared.selectedFilePath = url.path
+            }
+        }
+        #endif
     }
 }
 
