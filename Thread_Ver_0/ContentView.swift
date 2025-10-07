@@ -15,6 +15,11 @@ struct ContentView: View {
                     Label("记录", systemImage: "square.and.pencil")
                 }
             
+            RecordList()
+                .tabItem {
+                    Label("列表", systemImage: "list.bullet")
+                }
+            
             FileViewerView()
                 .tabItem {
                     Label("查看", systemImage: "doc.text")
