@@ -100,7 +100,7 @@ struct EventListViewiOS: UIViewRepresentable {
 }
 
 /// iOS平台：自定义绘制视图
-/// 功能：在一个 UIView 中批量绘制所有 EventEntity
+/// 功能：在一个 UIView 中批量绘制所有 EventEntity，支持手动滚动
 class EventListDrawView: UIView {
     var records: [Record] = [] {
         didSet {
@@ -125,6 +125,49 @@ class EventListDrawView: UIView {
         didSet {
             setNeedsDisplay()
         }
+    }
+    
+    // 滚动偏移量（向上滚动时增加）
+    var contentOffset: CGFloat = 0 {
+        didSet {
+            // 限制滚动范围：不能滚动到负值，也不能超出内容
+            let maxOffset = max(0, calculateTotalHeight() - (customHeight ?? bounds.height))
+            contentOffset = max(0, min(contentOffset, maxOffset))
+            
+            // 触发重绘
+            setNeedsDisplay()
+            
+            Debugger.log("📱 滚动偏移: \(contentOffset), 最大偏移: \(maxOffset)")
+        }
+    }
+    
+    private var panGestureRecognizer: UIPanGestureRecognizer!
+    
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setupGestures()
+    }
+    
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setupGestures()
+    }
+    
+    private func setupGestures() {
+        // 添加拖动手势识别
+        panGestureRecognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        addGestureRecognizer(panGestureRecognizer)
+        Debugger.log("📱 手势识别器已添加")
+    }
+    
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        let translation = gesture.translation(in: self)
+        
+        // 更新 contentOffset（注意：向上滑动时 translation.y 为负，contentOffset 应增加）
+        contentOffset -= translation.y
+        
+        // 重置 translation，确保下次获取的是增量
+        gesture.setTranslation(.zero, in: self)
     }
     
     /// 更新视图的内容大小（intrinsicContentSize）
@@ -171,7 +214,7 @@ class EventListDrawView: UIView {
         context.saveGState()
         context.clip(to: drawingBounds)
         
-        var yOffset: CGFloat = 12  // 顶部 padding
+        var yOffset: CGFloat = 12 - contentOffset  // 顶部 padding - 滚动偏移
         
         // 虚拟化渲染统计
         var visibleCount = 0
@@ -271,7 +314,7 @@ struct EventListViewMacOS: NSViewRepresentable {
 }
 
 /// macOS平台：自定义绘制视图
-/// 功能：在一个 NSView 中批量绘制所有 EventEntity
+/// 功能：在一个 NSView 中批量绘制所有 EventEntity，支持手动滚动
 class EventListDrawViewMac: NSView {
     var records: [Record] = [] {
         didSet {
@@ -297,7 +340,48 @@ class EventListDrawViewMac: NSView {
         }
     }
     
+    // 滚动偏移量（向上滚动时增加）
+    var contentOffset: CGFloat = 0 {
+        didSet {
+            // 限制滚动范围：不能滚动到负值，也不能超出内容
+            let maxOffset = max(0, calculateTotalHeight() - (customHeight ?? bounds.height))
+            contentOffset = max(0, min(contentOffset, maxOffset))
+            
+            // 触发重绘
+            needsDisplay = true
+            
+            Debugger.log("💻 滚动偏移: \(contentOffset), 最大偏移: \(maxOffset)")
+        }
+    }
+    
     override var isFlipped: Bool { true }  // 坐标系原点在左上角
+    
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setupTracking()
+    }
+    
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setupTracking()
+    }
+    
+    private func setupTracking() {
+        // 启用鼠标事件追踪
+        Debugger.log("💻 鼠标事件追踪已启用")
+    }
+    
+    // 处理滚轮事件
+    override func scrollWheel(with event: NSEvent) {
+        // 更新 contentOffset（注意：向上滚动时 deltaY 为正，contentOffset 应增加）
+        contentOffset += event.deltaY
+    }
+    
+    // 处理鼠标拖动（可选，如果想支持拖动滚动）
+    override func mouseDragged(with event: NSEvent) {
+        // 更新 contentOffset（注意：向上拖动时 deltaY 为负，contentOffset 应增加）
+        contentOffset -= event.deltaY
+    }
     
     /// 更新视图的内容大小
     private func updateContentSize() {
@@ -344,7 +428,7 @@ class EventListDrawViewMac: NSView {
         context.saveGState()
         context.clip(to: drawingBounds)
         
-        var yOffset: CGFloat = 12  // 顶部 padding
+        var yOffset: CGFloat = 12 - contentOffset  // 顶部 padding - 滚动偏移
         
         // 虚拟化渲染统计
         var visibleCount = 0
