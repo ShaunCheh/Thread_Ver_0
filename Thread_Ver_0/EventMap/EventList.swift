@@ -166,6 +166,12 @@ class EventListDrawView: UIView {
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
         let translation = gesture.translation(in: self)
         
+        // 如果是静止状态（translation.y=0），不输出任何日志
+        if translation.y == 0 {
+            gesture.setTranslation(.zero, in: self)
+            return
+        }
+        
         // 记录手势状态
         let gestureState = gesture.state == .began ? "began" : (gesture.state == .changed ? "changed" : (gesture.state == .ended ? "ended" : "other"))
         
@@ -180,9 +186,9 @@ class EventListDrawView: UIView {
         let newOffset = contentOffset
         
         // 输出倍数效果
-        if scrollMultiplier != 1.0 {
-            Debugger.log("📱   → 倍数效果: 输入\(String(format: "%.1f", translation.y))px × \(scrollMultiplier) = 滚动\(String(format: "%.1f", translation.y * scrollMultiplier))px")
-        }
+        // if scrollMultiplier != 1.0 {
+        //     Debugger.log("📱   → 倍数效果: 输入\(String(format: "%.1f", translation.y))px × \(scrollMultiplier) = 滚动\(String(format: "%.1f", translation.y * scrollMultiplier))px")
+        // }
         
         // 分析列表移动方向
         if newOffset != oldOffset {
@@ -484,26 +490,44 @@ class EventListDrawViewMac: NSView {
     
     // 处理滚轮事件（同时支持触摸板和鼠标滚轮）
     override func scrollWheel(with event: NSEvent) {
+        // 如果是静止状态（deltaY=0），不输出任何日志
+        if event.deltaY == 0 {
+            super.scrollWheel(with: event)
+            return
+        }
+        
         // event.hasPreciseScrollingDeltas:
         // - true: 触摸板滚动（平滑、连续的小值）
         // - false: 鼠标滚轮（离散的大值）
         
         let deviceType = event.hasPreciseScrollingDeltas ? "触摸板" : "鼠标滚轮"
         
+        // 输出原始输入数据（详细版）
+        Debugger.log("💻 [\(deviceType)] ====== 原始输入数据 ======")
+        Debugger.log("💻   hasPreciseScrollingDeltas: \(event.hasPreciseScrollingDeltas)")
+        Debugger.log("💻   deltaX: \(event.deltaX)")
+        Debugger.log("💻   deltaY: \(event.deltaY)")
+        Debugger.log("💻   deltaZ: \(event.deltaZ)")
+        Debugger.log("💻   scrollingDeltaX: \(event.scrollingDeltaX)")
+        Debugger.log("💻   scrollingDeltaY: \(event.scrollingDeltaY)")
+        Debugger.log("💻   phase: \(event.phase.rawValue)")
+        Debugger.log("💻   momentumPhase: \(event.momentumPhase.rawValue)")
+        Debugger.log("💻   isDirectionInvertedFromDevice: \(event.isDirectionInvertedFromDevice)")
+        
         // 记录原始输入
         let inputDirection = event.deltaY > 0 ? "向上↑" : (event.deltaY < 0 ? "向下↓" : "静止")
         Debugger.log("💻 [\(deviceType)] 输入: \(inputDirection), deltaY=\(event.deltaY), phase=\(event.phase.rawValue)")
         
-        // 更新 contentOffset（向上滚动时 deltaY 为正，contentOffset 应增加）
+        // 更新 contentOffset（传统滚动：向上推时 deltaY 为正，contentOffset 应减少，视窗向上移动）
         // 应用滚动倍数
         let oldOffset = contentOffset
-        contentOffset += event.deltaY * scrollMultiplier
+        contentOffset -= event.deltaY * scrollMultiplier
         let newOffset = contentOffset
         
         // 输出倍数效果
-        if scrollMultiplier != 1.0 {
-            Debugger.log("💻   → 倍数效果: 输入\(String(format: "%.1f", event.deltaY))px × \(scrollMultiplier) = 滚动\(String(format: "%.1f", event.deltaY * scrollMultiplier))px")
-        }
+        // if scrollMultiplier != 1.0 {
+        //     Debugger.log("💻   → 倍数效果: 输入\(String(format: "%.1f", event.deltaY))px × \(scrollMultiplier) = 滚动\(String(format: "%.1f", event.deltaY * scrollMultiplier))px")
+        // }
         
         // 分析列表移动方向
         if newOffset != oldOffset {
@@ -562,6 +586,11 @@ class EventListDrawViewMac: NSView {
     
     // 处理鼠标拖动（可选，支持拖动滚动）
     override func mouseDragged(with event: NSEvent) {
+        // 如果是静止状态（deltaY=0），不输出任何日志
+        if event.deltaY == 0 {
+            return
+        }
+        
         // 记录原始输入
         let inputDirection = event.deltaY < 0 ? "向上↑" : (event.deltaY > 0 ? "向下↓" : "静止")
         Debugger.log("💻 [鼠标拖动] 输入: \(inputDirection), deltaY=\(event.deltaY)")
@@ -573,9 +602,9 @@ class EventListDrawViewMac: NSView {
         let newOffset = contentOffset
         
         // 输出倍数效果
-        if scrollMultiplier != 1.0 {
-            Debugger.log("💻   → 倍数效果: 输入\(String(format: "%.1f", event.deltaY))px × \(scrollMultiplier) = 滚动\(String(format: "%.1f", event.deltaY * scrollMultiplier))px")
-        }
+        // if scrollMultiplier != 1.0 {
+        //     Debugger.log("💻   → 倍数效果: 输入\(String(format: "%.1f", event.deltaY))px × \(scrollMultiplier) = 滚动\(String(format: "%.1f", event.deltaY * scrollMultiplier))px")
+        // }
         
         // 分析列表移动方向
         if newOffset != oldOffset {

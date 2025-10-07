@@ -76,7 +76,11 @@ struct RecordList: View {
                 Spacer()
             } else {
                 // 显示EventList
-                EventList(records: records, scrollMultiplier: 10.0)
+                #if os(iOS)
+                EventList(records: records, scrollMultiplier: 1.0)  // iOS: 触摸手势，1:1 响应
+                #elseif os(macOS)
+                EventList(records: records, scrollMultiplier: 10.0) // macOS: 触摸板/滚轮，10倍放大
+                #endif
             }
         }
         .onAppear {
