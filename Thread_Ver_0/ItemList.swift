@@ -7,34 +7,199 @@
 
 import SwiftUI
 
-/// ItemList - 由Item组成的列表视图
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
+
+/// ItemList - 自绘制的列表视图组件
+/// 使用 ViewRepresentable 包装原生视图，一次性绘制所有 Item
 struct ItemList: View {
     let records: [Record]
     
     var body: some View {
-        ScrollView {
-            VStack(spacing: 8) {
-                ForEach(records, id: \.uuid) { record in
-                    Item(record: record)
+        #if os(iOS)
+        ItemListViewiOS(records: records)
+            .onAppear {
+                Debugger.log("📋 ItemList显示(iOS)，记录数: \(records.count)")
+                for (index, record) in records.enumerated() {
+                    Debugger.log("📋 Item[\(index)]: \(record.detail.prefix(30))...")
                 }
             }
-            .padding()
-        }
-        .onAppear {
-            Debugger.log("📋 ItemList显示，记录数: \(records.count)")
-            for (index, record) in records.enumerated() {
-                Debugger.log("📋 Item[\(index)]: \(record.detail.prefix(30))...")
+        #elseif os(macOS)
+        ItemListViewMacOS(records: records)
+            .onAppear {
+                Debugger.log("📋 ItemList显示(macOS)，记录数: \(records.count)")
+                for (index, record) in records.enumerated() {
+                    Debugger.log("📋 Item[\(index)]: \(record.detail.prefix(30))...")
+                }
             }
+        #endif
+    }
+}
+
+// MARK: - iOS Implementation
+
+#if os(iOS)
+
+/// iOS平台：UIViewRepresentable包装器
+/// 文件路径：Thread_Ver_0/ItemList.swift
+struct ItemListViewiOS: UIViewRepresentable {
+    let records: [Record]
+    
+    func makeUIView(context: Context) -> ItemListDrawView {
+        let view = ItemListDrawView()
+        view.records = records
+        view.backgroundColor = .clear
+        return view
+    }
+    
+    func updateUIView(_ uiView: ItemListDrawView, context: Context) {
+        uiView.records = records
+        uiView.setNeedsDisplay()  // 触发重绘
+    }
+}
+
+/// iOS平台：自定义绘制视图
+/// 功能：在一个 UIView 中批量绘制所有 Item
+class ItemListDrawView: UIView {
+    var records: [Record] = [] {
+        didSet {
+            // 更新内容大小
+            updateContentSize()
+        }
+    }
+    
+    /// 更新视图的内容大小（intrinsicContentSize）
+    private func updateContentSize() {
+        let totalHeight = calculateTotalHeight()
+        invalidateIntrinsicContentSize()
+    }
+    
+    /// 计算所有 Item 的总高度
+    private func calculateTotalHeight() -> CGFloat {
+        guard !records.isEmpty else { return 0 }
+        let itemCount = CGFloat(records.count)
+        let spacingCount = CGFloat(max(0, records.count - 1))
+        return itemCount * Item.itemHeight + spacingCount * Item.itemSpacing + 24  // 上下各12px padding
+    }
+    
+    override var intrinsicContentSize: CGSize {
+        return CGSize(width: UIView.noIntrinsicMetric, height: calculateTotalHeight())
+    }
+    
+    /// 绘制所有 Item
+    override func draw(_ rect: CGRect) {
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        
+        var yOffset: CGFloat = 12  // 顶部 padding
+        
+        for (index, record) in records.enumerated() {
+            let itemRect = CGRect(
+                x: 12,  // 左边距
+                y: yOffset,
+                width: bounds.width - 24,  // 左右各12px
+                height: Item.itemHeight
+            )
+            
+            // 调用 Item 的静态绘制方法
+            Item.draw(record: record, in: itemRect, context: context)
+            
+            // 移动到下一个 Item 的位置
+            yOffset += Item.itemHeight + Item.itemSpacing
         }
     }
 }
 
+#endif
+
+// MARK: - macOS Implementation
+
+#if os(macOS)
+
+/// macOS平台：NSViewRepresentable包装器
+/// 文件路径：Thread_Ver_0/ItemList.swift
+struct ItemListViewMacOS: NSViewRepresentable {
+    let records: [Record]
+    
+    func makeNSView(context: Context) -> ItemListDrawViewMac {
+        let view = ItemListDrawViewMac()
+        view.records = records
+        return view
+    }
+    
+    func updateNSView(_ nsView: ItemListDrawViewMac, context: Context) {
+        nsView.records = records
+        nsView.needsDisplay = true  // 触发重绘
+    }
+}
+
+/// macOS平台：自定义绘制视图
+/// 功能：在一个 NSView 中批量绘制所有 Item
+class ItemListDrawViewMac: NSView {
+    var records: [Record] = [] {
+        didSet {
+            updateContentSize()
+        }
+    }
+    
+    override var isFlipped: Bool { true }  // 坐标系原点在左上角
+    
+    /// 更新视图的内容大小
+    private func updateContentSize() {
+        invalidateIntrinsicContentSize()
+    }
+    
+    /// 计算所有 Item 的总高度
+    private func calculateTotalHeight() -> CGFloat {
+        guard !records.isEmpty else { return 0 }
+        let itemCount = CGFloat(records.count)
+        let spacingCount = CGFloat(max(0, records.count - 1))
+        return itemCount * Item.itemHeight + spacingCount * Item.itemSpacing + 24
+    }
+    
+    override var intrinsicContentSize: NSSize {
+        return NSSize(width: NSView.noIntrinsicMetric, height: calculateTotalHeight())
+    }
+    
+    /// 绘制所有 Item
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        
+        var yOffset: CGFloat = 12  // 顶部 padding
+        
+        for (index, record) in records.enumerated() {
+            let itemRect = CGRect(
+                x: 12,  // 左边距
+                y: yOffset,
+                width: bounds.width - 24,  // 左右各12px
+                height: Item.itemHeight
+            )
+            
+            // 调用 Item 的静态绘制方法
+            Item.draw(record: record, in: itemRect, context: context)
+            
+            // 移动到下一个 Item 的位置
+            yOffset += Item.itemHeight + Item.itemSpacing
+        }
+    }
+}
+
+#endif
+
+// MARK: - Preview
+
 #Preview {
     let sampleRecords = [
         Record(type: .cue, detail: "第一条记录"),
-        Record(type: .move, detail: "第二条记录"),
-        Record(type: .cue, detail: "第三条记录，这是一个比较长的内容，用来测试显示效果")
+        Record(type: .move, detail: "第二条记录：使用Core Graphics一次性绘制所有Item"),
+        Record(type: .cue, detail: "第三条记录：性能更优秀")
     ]
     
-    ItemList(records: sampleRecords)
+    return ScrollView {
+        ItemList(records: sampleRecords)
+    }
 }
