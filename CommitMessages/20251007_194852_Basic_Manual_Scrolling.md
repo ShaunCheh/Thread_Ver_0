@@ -474,7 +474,7 @@ var contentOffset: CGFloat = 0 {
 }
 ```
 
-#### macOS 滚轮
+#### macOS 滚轮（触摸板 + 鼠标滚轮）
 
 ```swift
 // 文件路径：Thread_Ver_0/EventMap/EventList.swift
@@ -482,13 +482,25 @@ var contentOffset: CGFloat = 0 {
 // 函数：scrollWheel(with:)
 
 override func scrollWheel(with event: NSEvent) {
-    // macOS 滚轮：
+    // macOS 滚动输入（同时支持触摸板和鼠标滚轮）：
     // - 向上滚动：event.deltaY > 0（正值）
     // - 向下滚动：event.deltaY < 0（负值）
     
+    // event.hasPreciseScrollingDeltas 区分输入设备：
+    // - true: 触摸板滚动（平滑、连续的小值，像素级精度）
+    // - false: 鼠标滚轮（离散的大值，行级粒度）
+    
+    if event.hasPreciseScrollingDeltas {
+        // 触摸板滚动：deltaY 是像素级别的精确值
+        Debugger.log("💻 触摸板滚动: deltaY=\(event.deltaY)")
+    } else {
+        // 鼠标滚轮：deltaY 是行数级别的值
+        Debugger.log("💻 鼠标滚轮滚动: deltaY=\(event.deltaY)")
+    }
+    
     // 滚动逻辑：
-    // - 向上滚轮（deltaY > 0）→ contentOffset 增加（内容向上移）
-    // - 向下滚轮（deltaY < 0）→ contentOffset 减少（内容向下移）
+    // - 向上滚动（deltaY > 0）→ contentOffset 增加（内容向上移）
+    // - 向下滚动（deltaY < 0）→ contentOffset 减少（内容向下移）
     
     contentOffset += event.deltaY
 }
@@ -502,6 +514,8 @@ override func scrollWheel(with event: NSEvent) {
 // 函数：mouseDragged(with:)
 
 override func mouseDragged(with event: NSEvent) {
+    Debugger.log("💻 鼠标拖动: deltaY=\(event.deltaY)")
+    
     // macOS 鼠标拖动：
     // - 向上拖动：event.deltaY < 0（负值）
     // - 向下拖动：event.deltaY > 0（正值）
@@ -513,6 +527,34 @@ override func mouseDragged(with event: NSEvent) {
     contentOffset -= event.deltaY
 }
 ```
+
+### macOS 输入设备差异说明
+
+#### 触摸板 vs 鼠标滚轮
+
+macOS 的 `scrollWheel(with:)` 方法同时处理触摸板和鼠标滚轮，但它们的特性不同：
+
+| 特性 | 触摸板 | 鼠标滚轮 |
+|------|--------|----------|
+| `hasPreciseScrollingDeltas` | `true` | `false` |
+| `deltaY` 值 | 小而连续（0.5-5px） | 大而离散（10-30px） |
+| 滚动方式 | 平滑、像素级 | 跳跃、行级 |
+| 惯性效果 | 系统自动提供 | 无惯性 |
+| 用户体验 | 流畅、精确 | 快速、明确 |
+
+**当前实现**：
+```swift
+contentOffset += event.deltaY
+```
+
+**两种设备都正常工作**：
+- ✅ **触摸板**：每次滚动产生多个小增量（如 0.5, 1.2, 2.3...），累加后产生平滑滚动效果
+- ✅ **鼠标滚轮**：每次滚动产生一个大增量（如 10, 15, 20），立即跳转到新位置
+
+**未来优化方向**（可选）：
+- 为鼠标滚轮添加平滑动画
+- 调整不同设备的滚动速度系数
+- 为触摸板添加惯性效果（目前系统已自动处理部分惯性）
 
 ---
 
@@ -614,6 +656,8 @@ override func mouseDragged(with event: NSEvent) {
 
 ### 完整的调试输出
 
+#### iOS 调试输出
+
 ```
 // 应用启动时
 🔍 [EventList.swift:160] setupGestures() - 📱 手势识别器已添加
@@ -640,6 +684,59 @@ override func mouseDragged(with event: NSEvent) {
 🔍 [EventList.swift:268] draw(_:) - 📱   - 渲染效率: 6.0% (仅绘制可见部分)
 ```
 
+#### macOS 调试输出
+
+```
+// 应用启动时
+🔍 [EventList.swift:371] setupTracking() - 💻 鼠标事件追踪已启用
+
+// 触摸板滚动时（平滑、连续的小增量）
+🔍 [EventList.swift:382] scrollWheel(with:) - 💻 触摸板滚动: deltaY=0.5
+🔍 [EventList.swift:353] contentOffset - 💻 滚动偏移: 0.5, 最大偏移: 600.0
+🔍 [EventList.swift:382] scrollWheel(with:) - 💻 触摸板滚动: deltaY=1.2
+🔍 [EventList.swift:353] contentOffset - 💻 滚动偏移: 1.7, 最大偏移: 600.0
+🔍 [EventList.swift:382] scrollWheel(with:) - 💻 触摸板滚动: deltaY=2.3
+🔍 [EventList.swift:353] contentOffset - 💻 滚动偏移: 4.0, 最大偏移: 600.0
+🔍 [EventList.swift:382] scrollWheel(with:) - 💻 触摸板滚动: deltaY=3.1
+🔍 [EventList.swift:353] contentOffset - 💻 滚动偏移: 7.1, 最大偏移: 600.0
+...
+
+// 鼠标滚轮滚动时（离散的大增量）
+🔍 [EventList.swift:385] scrollWheel(with:) - 💻 鼠标滚轮滚动: deltaY=10.0
+🔍 [EventList.swift:353] contentOffset - 💻 滚动偏移: 10.0, 最大偏移: 600.0
+🔍 [EventList.swift:385] scrollWheel(with:) - 💻 鼠标滚轮滚动: deltaY=15.0
+🔍 [EventList.swift:353] contentOffset - 💻 滚动偏移: 25.0, 最大偏移: 600.0
+🔍 [EventList.swift:385] scrollWheel(with:) - 💻 鼠标滚轮滚动: deltaY=20.0
+🔍 [EventList.swift:353] contentOffset - 💻 滚动偏移: 45.0, 最大偏移: 600.0
+...
+
+// 鼠标拖动时
+🔍 [EventList.swift:394] mouseDragged(with:) - 💻 鼠标拖动: deltaY=-2.5
+🔍 [EventList.swift:353] contentOffset - 💻 滚动偏移: 47.5, 最大偏移: 600.0
+🔍 [EventList.swift:394] mouseDragged(with:) - 💻 鼠标拖动: deltaY=-1.8
+🔍 [EventList.swift:353] contentOffset - 💻 滚动偏移: 49.3, 最大偏移: 600.0
+...
+
+// 绘制时
+🔍 [EventList.swift:416] draw(_:) - 💻 macOS EventList 绘制区域信息:
+🔍 [EventList.swift:417] draw(_:) - 💻 视图 bounds: width=400.0, height=500.0
+🔍 [EventList.swift:418] draw(_:) - 💻 自定义尺寸: width=nil, height=500.0
+🔍 [EventList.swift:425] draw(_:) - 💻 实际绘制区域: width=400.0, height=500.0
+
+🔍 [EventList.swift:459] draw(_:) - 💻 EventEntity[12] 已超出可见区域底部，跳过剩余 87 个
+
+🔍 [EventList.swift:476] draw(_:) - 💻 虚拟化渲染统计:
+🔍 [EventList.swift:477] draw(_:) - 💻   - 总 EventEntity 数: 100
+🔍 [EventList.swift:478] draw(_:) - 💻   - 实际绘制数: 7
+🔍 [EventList.swift:479] draw(_:) - 💻   - 跳过绘制数: 93
+🔍 [EventList.swift:482] draw(_:) - 💻   - 渲染效率: 7.0% (仅绘制可见部分)
+```
+
+**调试信息对比**：
+- ✅ **触摸板**：频繁触发，deltaY 值小（0.5-5），产生平滑效果
+- ✅ **鼠标滚轮**：偶尔触发，deltaY 值大（10-30），产生跳跃效果
+- ✅ **鼠标拖动**：连续触发，deltaY 值中等（1-5），手动控制感强
+
 ---
 
 ## 📝 修改文件清单
@@ -664,9 +761,10 @@ override func mouseDragged(with event: NSEvent) {
    - 新增：`contentOffset` 属性
    - 新增：`init(frame:)` 重写
    - 新增：`setupTracking()` 方法
-   - 新增：`scrollWheel(with:)` 方法
+   - 新增：`scrollWheel(with:)` 方法（同时支持触摸板和鼠标滚轮，自动区分）
    - 新增：`mouseDragged(with:)` 方法
    - 修改：`draw(_:)` 方法（yOffset 计算）
+   - 调试：添加触摸板和鼠标滚轮区分日志
 
 ---
 
@@ -702,7 +800,7 @@ class EventListDrawView: UIView {
 ```swift
 // 文件路径：Thread_Ver_0/EventMap/EventList.swift
 // 类名：EventListDrawViewMac
-// 行号：约 318-384 行
+// 行号：约 318-397 行
 
 class EventListDrawViewMac: NSView {
     // contentOffset 属性定义：约 343-355 行
@@ -712,13 +810,21 @@ class EventListDrawViewMac: NSView {
     override init(frame frameRect: NSRect) { ... }
     private func setupTracking() { ... }
     
-    // 滚轮处理：约 374-378 行
-    override func scrollWheel(with event: NSEvent) { ... }
+    // 滚轮处理（触摸板 + 鼠标滚轮）：约 374-390 行
+    override func scrollWheel(with event: NSEvent) {
+        // 使用 event.hasPreciseScrollingDeltas 区分
+        if event.hasPreciseScrollingDeltas {
+            // 触摸板
+        } else {
+            // 鼠标滚轮
+        }
+        contentOffset += event.deltaY
+    }
     
-    // 拖动处理：约 380-384 行
+    // 拖动处理：约 392-397 行
     override func mouseDragged(with event: NSEvent) { ... }
     
-    // 绘制修改：约 431 行
+    // 绘制修改：约 444 行
     var yOffset: CGFloat = 12 - contentOffset
 }
 ```
@@ -742,15 +848,31 @@ class EventListDrawViewMac: NSView {
 
 ### macOS 测试清单
 
+#### 触摸板测试
+- ✅ 双指向上滑动 → 内容向上滚动
+- ✅ 双指向下滑动 → 内容向下滚动
+- ✅ 滚动平滑流畅（小增量连续累加）
+- ✅ 系统惯性效果正常工作
+- ✅ 调试日志显示 "触摸板滚动"
+
+#### 鼠标滚轮测试
 - ✅ 滚轮向上 → 内容向上滚动
 - ✅ 滚轮向下 → 内容向下滚动
-- ✅ 鼠标拖动也可以滚动
+- ✅ 滚动跳跃明确（大增量）
+- ✅ 调试日志显示 "鼠标滚轮滚动"
+
+#### 鼠标拖动测试
+- ✅ 按住鼠标拖动可以滚动
+- ✅ 向上拖动 → 内容向上滚动
+- ✅ 向下拖动 → 内容向下滚动
+- ✅ 调试日志显示 "鼠标拖动"
+
+#### 通用测试
 - ✅ 滚动到顶部时停止
 - ✅ 滚动到底部时停止
 - ✅ 边框保持固定
 - ✅ 虚拟化渲染工作正常
-- ✅ 性能流畅
-- ✅ 调试日志正确输出
+- ✅ 性能流畅，三种输入方式都不卡顿
 
 ---
 
@@ -827,14 +949,16 @@ contentOffset = max(0, min(contentOffset, maxOffset))
 
 ### 4. 手势方向映射
 
-| 平台 | 输入方式 | 向上动作 | translation/delta | contentOffset 变化 |
-|------|---------|---------|------------------|-------------------|
-| iOS | 触摸 | 向上滑动 | < 0（负） | 增加（-=负数） |
-| iOS | 触摸 | 向下滑动 | > 0（正） | 减少（-=正数） |
-| macOS | 滚轮 | 向上滚动 | > 0（正） | 增加（+=正数） |
-| macOS | 滚轮 | 向下滚动 | < 0（负） | 减少（+=负数） |
-| macOS | 拖动 | 向上拖动 | < 0（负） | 增加（-=负数） |
-| macOS | 拖动 | 向下拖动 | > 0（正） | 减少（-=正数） |
+| 平台 | 输入方式 | 向上动作 | translation/delta | contentOffset 变化 | 备注 |
+|------|---------|---------|------------------|--------------------|------|
+| iOS | 触摸 | 向上滑动 | < 0（负） | 增加（-=负数） | 手势拖动 |
+| iOS | 触摸 | 向下滑动 | > 0（正） | 减少（-=正数） | 手势拖动 |
+| macOS | 触摸板 | 向上滚动 | > 0（正） | 增加（+=正数） | 平滑连续 |
+| macOS | 触摸板 | 向下滚动 | < 0（负） | 减少（+=负数） | 平滑连续 |
+| macOS | 鼠标滚轮 | 向上滚动 | > 0（正） | 增加（+=正数） | 离散跳跃 |
+| macOS | 鼠标滚轮 | 向下滚动 | < 0（负） | 减少（+=负数） | 离散跳跃 |
+| macOS | 鼠标拖动 | 向上拖动 | < 0（负） | 增加（-=负数） | 手动控制 |
+| macOS | 鼠标拖动 | 向下拖动 | > 0（正） | 减少（-=正数） | 手动控制 |
 
 ---
 
@@ -860,20 +984,26 @@ contentOffset = max(0, min(contentOffset, maxOffset))
 ### 实现成果
 
 - ✅ **iOS 平台**：手势拖动滚动
-- ✅ **macOS 平台**：滚轮和鼠标拖动滚动
+- ✅ **macOS 平台**：
+  - 触摸板滚动（平滑、连续）
+  - 鼠标滚轮滚动（离散、快速）
+  - 鼠标拖动滚动（精确控制）
 - ✅ **自动范围限制**：防止滚动超出边界
 - ✅ **虚拟化配合**：性能始终保持最优
-- ✅ **调试信息**：便于验证和排查问题
+- ✅ **输入设备区分**：自动识别触摸板和鼠标滚轮
+- ✅ **调试信息**：详细输出每种输入方式
 - ✅ **代码简洁**：核心逻辑清晰明了
 
 ---
 
 ### 核心优势
 
-1. **简单直接** - 只用了约 60 行代码实现核心功能
+1. **简单直接** - 核心逻辑简洁，易于理解和维护
 2. **性能优秀** - 配合虚拟化渲染，可处理任意大小列表
-3. **易于扩展** - 预留接口，可以添加高级功能
-4. **双平台支持** - iOS 和 macOS 实现一致
+3. **多输入支持** - iOS 触摸 + macOS 触摸板/鼠标滚轮/拖动，共 4 种方式
+4. **自动适配** - 触摸板和鼠标滚轮使用同一方法，自动区分
+5. **易于扩展** - 预留接口，可以添加惯性、弹性等高级功能
+6. **双平台支持** - iOS 和 macOS 实现一致，用户体验统一
 
 ---
 

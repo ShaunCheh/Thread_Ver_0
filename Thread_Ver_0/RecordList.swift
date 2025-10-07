@@ -76,7 +76,7 @@ struct RecordList: View {
                 Spacer()
             } else {
                 // 显示EventList
-                EventList(records: records)
+                EventList(records: records, scrollMultiplier: 10.0)
             }
         }
         .onAppear {

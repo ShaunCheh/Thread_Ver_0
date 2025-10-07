@@ -66,7 +66,7 @@ class EventEntity {
     /// macOS 平台绘制实现
     private static func drawMacOS(record: Record, in rect: CGRect, context: CGContext) {
         // 1. 绘制圆角矩形背景
-        let backgroundPath = NSBezierPath(roundedRect: rect, cornerRadius: 8)
+        let backgroundPath = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
         NSColor.systemGray.withAlphaComponent(0.1).setFill()
         backgroundPath.fill()
         

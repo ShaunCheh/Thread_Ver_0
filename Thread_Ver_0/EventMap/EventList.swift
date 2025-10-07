@@ -20,6 +20,7 @@ struct EventList: View {
     let width: CGFloat?                   // 可选的宽度设置
     let height: CGFloat?                  // 可选的高度设置
     let showBorder: Bool                  // 是否显示边界
+    let scrollMultiplier: CGFloat         // 滚动倍数（输入到列表移动的比例）
     
     /// 初始化 EventList
     /// - Parameters:
@@ -27,32 +28,36 @@ struct EventList: View {
     ///   - width: 可选的宽度设置（nil 则使用视图 bounds 宽度）
     ///   - height: 可选的高度设置（nil 则使用视图 bounds 高度）
     ///   - showBorder: 是否显示边界，默认为 true
-    init(records: [Record], width: CGFloat? = nil, height: CGFloat? = nil, showBorder: Bool = true) {
+    ///   - scrollMultiplier: 滚动倍数，默认为 1.0（1单位输入 = 1单位滚动）
+    init(records: [Record], width: CGFloat? = nil, height: CGFloat? = nil, showBorder: Bool = true, scrollMultiplier: CGFloat = 1.0) {
         self.records = records
         self.width = width
         self.height = height
         self.showBorder = showBorder
+        self.scrollMultiplier = scrollMultiplier
     }
     
     var body: some View {
         #if os(iOS)
-        EventListViewiOS(records: records, width: width, height: 400, showBorder: showBorder)
+        EventListViewiOS(records: records, width: width, height: 400, showBorder: showBorder, scrollMultiplier: scrollMultiplier)
             .onAppear {
                 Debugger.log("📋 EventList显示(iOS)，记录数: \(records.count)")
                 Debugger.log("📋 宽度: \(width.map { "\($0)" } ?? "自动")")
                 Debugger.log("📋 高度: \(height.map { "\($0)" } ?? "自动")")
                 Debugger.log("📋 显示边界: \(showBorder)")
+                Debugger.log("📋 滚动倍数: \(scrollMultiplier)x")
                 for (index, record) in records.enumerated() {
                     Debugger.log("📋 EventEntity[\(index)]: \(record.detail.prefix(30))...")
                 }
             }
         #elseif os(macOS)
-        EventListViewMacOS(records: records, width: width, height: height, showBorder: showBorder)
+        EventListViewMacOS(records: records, width: width, height: 500, showBorder: showBorder, scrollMultiplier: scrollMultiplier)
             .onAppear {
                 Debugger.log("📋 EventList显示(macOS)，记录数: \(records.count)")
                 Debugger.log("📋 宽度: \(width.map { "\($0)" } ?? "自动")")
                 Debugger.log("📋 高度: \(height.map { "\($0)" } ?? "自动")")
                 Debugger.log("📋 显示边界: \(showBorder)")
+                Debugger.log("📋 滚动倍数: \(scrollMultiplier)x")
                 for (index, record) in records.enumerated() {
                     Debugger.log("📋 EventEntity[\(index)]: \(record.detail.prefix(30))...")
                 }
@@ -72,20 +77,15 @@ struct EventListViewiOS: UIViewRepresentable {
     let width: CGFloat?
     let height: CGFloat?
     let showBorder: Bool
+    let scrollMultiplier: CGFloat
     
     func makeUIView(context: Context) -> EventListDrawView {
-        // 输出屏幕尺寸信息
-        let screen = UIScreen.main
-        Debugger.log("📱 iOS 屏幕尺寸信息:")
-        Debugger.log("📱 屏幕 bounds: width=\(screen.bounds.width), height=\(screen.bounds.height)")
-        Debugger.log("📱 屏幕 nativeBounds: width=\(screen.nativeBounds.width), height=\(screen.nativeBounds.height)")
-        Debugger.log("📱 屏幕 scale: \(screen.scale)")
-        
         let view = EventListDrawView()
         view.records = records
         view.customWidth = width
         view.customHeight = height
         view.showBorder = showBorder
+        view.scrollMultiplier = scrollMultiplier
         view.backgroundColor = .clear
         return view
     }
@@ -95,6 +95,7 @@ struct EventListViewiOS: UIViewRepresentable {
         uiView.customWidth = width
         uiView.customHeight = height
         uiView.showBorder = showBorder
+        uiView.scrollMultiplier = scrollMultiplier
         uiView.setNeedsDisplay()  // 触发重绘
     }
 }
@@ -126,6 +127,8 @@ class EventListDrawView: UIView {
             setNeedsDisplay()
         }
     }
+    
+    var scrollMultiplier: CGFloat = 1.0  // 滚动倍数（输入到列表移动的比例）
     
     // 滚动偏移量（向上滚动时增加）
     var contentOffset: CGFloat = 0 {
@@ -163,8 +166,65 @@ class EventListDrawView: UIView {
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
         let translation = gesture.translation(in: self)
         
+        // 记录手势状态
+        let gestureState = gesture.state == .began ? "began" : (gesture.state == .changed ? "changed" : (gesture.state == .ended ? "ended" : "other"))
+        
+        // 记录原始输入
+        let inputDirection = translation.y < 0 ? "向上↑" : (translation.y > 0 ? "向下↓" : "静止")
+        Debugger.log("📱 [触摸手势] 输入: \(inputDirection), translation.y=\(translation.y), state=\(gestureState)")
+        
         // 更新 contentOffset（注意：向上滑动时 translation.y 为负，contentOffset 应增加）
-        contentOffset -= translation.y
+        // 应用滚动倍数
+        let oldOffset = contentOffset
+        contentOffset -= translation.y * scrollMultiplier
+        let newOffset = contentOffset
+        
+        // 输出倍数效果
+        if scrollMultiplier != 1.0 {
+            Debugger.log("📱   → 倍数效果: 输入\(String(format: "%.1f", translation.y))px × \(scrollMultiplier) = 滚动\(String(format: "%.1f", translation.y * scrollMultiplier))px")
+        }
+        
+        // 分析列表移动方向
+        if newOffset != oldOffset {
+            let offsetChange = newOffset - oldOffset
+            let listMoveDirection = offsetChange > 0 ? "列表向上移动↑" : "列表向下移动↓"
+            let visibleContent = offsetChange > 0 ? "下方内容变可见" : "上方内容变可见"
+            
+            Debugger.log("📱   → contentOffset: \(String(format: "%.1f", oldOffset)) → \(String(format: "%.1f", newOffset)) (变化: \(String(format: "%+.1f", offsetChange)))")
+            Debugger.log("📱   → \(listMoveDirection), \(visibleContent)")
+            
+            // 计算并输出可见条目
+            let visible = calculateVisibleIndices()
+            if let first = visible.first, let last = visible.last {
+                let visibleCount = visible.indices.count
+                if visibleCount <= 5 {
+                    // 如果可见条目少，显示所有序号
+                    let indexList = visible.indices.map { "#\($0)" }.joined(separator: ", ")
+                    Debugger.log("📱   → 可见条目: [\(indexList)] (共\(visibleCount)个)")
+                } else {
+                    // 如果可见条目多，只显示范围
+                    Debugger.log("📱   → 可见条目: #\(first) ~ #\(last) (共\(visibleCount)个)")
+                }
+            } else {
+                Debugger.log("📱   → 可见条目: 无")
+            }
+        } else {
+            // 已经到达滚动边界
+            let boundary = oldOffset == 0 ? "顶部边界" : "底部边界"
+            Debugger.log("📱   → 已到达\(boundary)，contentOffset保持不变: \(String(format: "%.1f", oldOffset))")
+            
+            // 即使到达边界，也输出当前可见条目
+            let visible = calculateVisibleIndices()
+            if let first = visible.first, let last = visible.last {
+                let visibleCount = visible.indices.count
+                if visibleCount <= 5 {
+                    let indexList = visible.indices.map { "#\($0)" }.joined(separator: ", ")
+                    Debugger.log("📱   → 可见条目: [\(indexList)] (共\(visibleCount)个)")
+                } else {
+                    Debugger.log("📱   → 可见条目: #\(first) ~ #\(last) (共\(visibleCount)个)")
+                }
+            }
+        }
         
         // 重置 translation，确保下次获取的是增量
         gesture.setTranslation(.zero, in: self)
@@ -184,12 +244,47 @@ class EventListDrawView: UIView {
         return itemCount * EventEntity.itemHeight + spacingCount * EventEntity.itemSpacing + 24  // 上下各12px padding
     }
     
+    /// 计算当前可见的条目索引范围
+    /// 返回值：(firstVisibleIndex, lastVisibleIndex, visibleIndices)
+    private func calculateVisibleIndices() -> (first: Int?, last: Int?, indices: [Int]) {
+        guard !records.isEmpty else { return (nil, nil, []) }
+        
+        let drawingHeight = customHeight ?? bounds.height
+        let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
+        
+        var visibleIndices: [Int] = []
+        var yOffset: CGFloat = 12 - contentOffset
+        
+        for (index, _) in records.enumerated() {
+            let itemRect = CGRect(
+                x: drawingBounds.minX + 12,
+                y: drawingBounds.minY + yOffset,
+                width: drawingBounds.width - 24,
+                height: EventEntity.itemHeight
+            )
+            
+            // 检查是否在可见区域内
+            if itemRect.maxY >= drawingBounds.minY && itemRect.minY <= drawingBounds.maxY {
+                visibleIndices.append(index)
+            }
+            
+            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
+            
+            // 提前退出：如果已经完全超出底部
+            if itemRect.minY > drawingBounds.maxY {
+                break
+            }
+        }
+        
+        let first = visibleIndices.first
+        let last = visibleIndices.last
+        return (first, last, visibleIndices)
+    }
+    
     override var intrinsicContentSize: CGSize {
         // 优先使用自定义尺寸，否则使用计算值
         let width = customWidth ?? UIView.noIntrinsicMetric
         let height = customHeight ?? calculateTotalHeight()
-        
-        Debugger.log("📱 iOS intrinsicContentSize: width=\(width == UIView.noIntrinsicMetric ? "自动" : "\(width)"), height=\(height)")
         
         return CGSize(width: width, height: height)
     }
@@ -198,17 +293,10 @@ class EventListDrawView: UIView {
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
         
-        // 输出屏幕可用区域调试信息
-        Debugger.log("📱 iOS EventList 绘制区域信息:")
-        Debugger.log("📱 视图 bounds: width=\(bounds.width), height=\(bounds.height)")
-        Debugger.log("📱 自定义尺寸: width=\(customWidth.map { "\($0)" } ?? "nil"), height=\(customHeight.map { "\($0)" } ?? "nil")")
-        
         // 确定绘制区域：根据 customWidth 和 customHeight 构造，或使用 bounds
         let drawingWidth = customWidth ?? bounds.width
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
-        
-        Debugger.log("📱 实际绘制区域: width=\(drawingBounds.width), height=\(drawingBounds.height)")
         
         // 保存上下文状态并添加裁剪区域（防止超出边界绘制）
         context.saveGState()
@@ -245,7 +333,7 @@ class EventListDrawView: UIView {
             if itemRect.minY > drawingBounds.maxY {
                 let remainingCount = records.count - index - 1
                 skippedCount += remainingCount
-                Debugger.log("📱 EventEntity[\(index)] 已超出可见区域底部，跳过剩余 \(remainingCount) 个")
+                // Debugger.log("📱 EventEntity[\(index)] 已超出可见区域底部，跳过剩余 \(remainingCount) 个")
                 break
             }
         }
@@ -262,14 +350,14 @@ class EventListDrawView: UIView {
         context.restoreGState()
         
         // 输出虚拟化渲染统计
-        Debugger.log("📱 虚拟化渲染统计:")
-        Debugger.log("📱   - 总 EventEntity 数: \(records.count)")
-        Debugger.log("📱   - 实际绘制数: \(visibleCount)")
-        Debugger.log("📱   - 跳过绘制数: \(skippedCount)")
-        if records.count > 0 {
-            let efficiency = Double(visibleCount) / Double(records.count) * 100
-            Debugger.log("📱   - 渲染效率: \(String(format: "%.1f%%", efficiency)) (仅绘制可见部分)")
-        }
+        // Debugger.log("📱 虚拟化渲染统计:")
+        // Debugger.log("📱   - 总 EventEntity 数: \(records.count)")
+        // Debugger.log("📱   - 实际绘制数: \(visibleCount)")
+        // Debugger.log("📱   - 跳过绘制数: \(skippedCount)")
+        // if records.count > 0 {
+        //     let efficiency = Double(visibleCount) / Double(records.count) * 100
+        //     Debugger.log("📱   - 渲染效率: \(String(format: "%.1f%%", efficiency)) (仅绘制可见部分)")
+        // }
     }
 }
 
@@ -286,21 +374,18 @@ struct EventListViewMacOS: NSViewRepresentable {
     let width: CGFloat?
     let height: CGFloat?
     let showBorder: Bool
+    let scrollMultiplier: CGFloat
     
     func makeNSView(context: Context) -> EventListDrawViewMac {
-        // 输出屏幕尺寸信息
-        if let screen = NSScreen.main {
-            Debugger.log("💻 macOS 屏幕尺寸信息:")
-            Debugger.log("💻 屏幕 frame: width=\(screen.frame.width), height=\(screen.frame.height)")
-            Debugger.log("💻 屏幕 visibleFrame: width=\(screen.visibleFrame.width), height=\(screen.visibleFrame.height)")
-            Debugger.log("💻 屏幕 backingScaleFactor: \(screen.backingScaleFactor)")
-        }
-        
         let view = EventListDrawViewMac()
         view.records = records
         view.customWidth = width
         view.customHeight = height
         view.showBorder = showBorder
+        view.scrollMultiplier = scrollMultiplier
+        
+        // 不在这里设置第一响应者，而是在 viewDidMoveToWindow 中处理
+        
         return view
     }
     
@@ -309,6 +394,7 @@ struct EventListViewMacOS: NSViewRepresentable {
         nsView.customWidth = width
         nsView.customHeight = height
         nsView.showBorder = showBorder
+        nsView.scrollMultiplier = scrollMultiplier
         nsView.needsDisplay = true  // 触发重绘
     }
 }
@@ -340,6 +426,8 @@ class EventListDrawViewMac: NSView {
         }
     }
     
+    var scrollMultiplier: CGFloat = 1.0  // 滚动倍数（输入到列表移动的比例）
+    
     // 滚动偏移量（向上滚动时增加）
     var contentOffset: CGFloat = 0 {
         didSet {
@@ -356,6 +444,9 @@ class EventListDrawViewMac: NSView {
     
     override var isFlipped: Bool { true }  // 坐标系原点在左上角
     
+    // 允许视图成为第一响应者，接收键盘和滚动事件
+    override var acceptsFirstResponder: Bool { true }
+    
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setupTracking()
@@ -367,20 +458,166 @@ class EventListDrawViewMac: NSView {
     }
     
     private func setupTracking() {
-        // 启用鼠标事件追踪
-        Debugger.log("💻 鼠标事件追踪已启用")
+        // 启用鼠标事件追踪和滚动事件
+        wantsLayer = true  // 启用 layer-backing，提升性能和事件响应
+        Debugger.log("💻 事件追踪已启用: acceptsFirstResponder=\(acceptsFirstResponder), wantsLayer=\(wantsLayer)")
     }
     
-    // 处理滚轮事件
+    // 当视图被添加到 window 时调用
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        
+        if window != nil {
+            Debugger.log("💻 视图已添加到 window")
+            // 现在可以安全地尝试成为第一响应者
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                if self.window?.firstResponder != self {
+                    self.window?.makeFirstResponder(self)
+                    Debugger.log("💻 视图已设置为第一响应者")
+                }
+            }
+        } else {
+            Debugger.log("💻 视图已从 window 移除")
+        }
+    }
+    
+    // 处理滚轮事件（同时支持触摸板和鼠标滚轮）
     override func scrollWheel(with event: NSEvent) {
-        // 更新 contentOffset（注意：向上滚动时 deltaY 为正，contentOffset 应增加）
-        contentOffset += event.deltaY
+        // event.hasPreciseScrollingDeltas:
+        // - true: 触摸板滚动（平滑、连续的小值）
+        // - false: 鼠标滚轮（离散的大值）
+        
+        let deviceType = event.hasPreciseScrollingDeltas ? "触摸板" : "鼠标滚轮"
+        
+        // 记录原始输入
+        let inputDirection = event.deltaY > 0 ? "向上↑" : (event.deltaY < 0 ? "向下↓" : "静止")
+        Debugger.log("💻 [\(deviceType)] 输入: \(inputDirection), deltaY=\(event.deltaY), phase=\(event.phase.rawValue)")
+        
+        // 更新 contentOffset（向上滚动时 deltaY 为正，contentOffset 应增加）
+        // 应用滚动倍数
+        let oldOffset = contentOffset
+        contentOffset += event.deltaY * scrollMultiplier
+        let newOffset = contentOffset
+        
+        // 输出倍数效果
+        if scrollMultiplier != 1.0 {
+            Debugger.log("💻   → 倍数效果: 输入\(String(format: "%.1f", event.deltaY))px × \(scrollMultiplier) = 滚动\(String(format: "%.1f", event.deltaY * scrollMultiplier))px")
+        }
+        
+        // 分析列表移动方向
+        if newOffset != oldOffset {
+            let offsetChange = newOffset - oldOffset
+            let listMoveDirection = offsetChange > 0 ? "列表向上移动↑" : "列表向下移动↓"
+            let visibleContent = offsetChange > 0 ? "下方内容变可见" : "上方内容变可见"
+            
+            Debugger.log("💻   → contentOffset: \(String(format: "%.1f", oldOffset)) → \(String(format: "%.1f", newOffset)) (变化: \(String(format: "%+.1f", offsetChange)))")
+            Debugger.log("💻   → \(listMoveDirection), \(visibleContent)")
+            
+            // 计算并输出可见条目
+            let visible = calculateVisibleIndices()
+            if let first = visible.first, let last = visible.last {
+                let visibleCount = visible.indices.count
+                if visibleCount <= 5 {
+                    // 如果可见条目少，显示所有序号
+                    let indexList = visible.indices.map { "#\($0)" }.joined(separator: ", ")
+                    Debugger.log("💻   → 可见条目: [\(indexList)] (共\(visibleCount)个)")
+                } else {
+                    // 如果可见条目多，只显示范围
+                    Debugger.log("💻   → 可见条目: #\(first) ~ #\(last) (共\(visibleCount)个)")
+                }
+            } else {
+                Debugger.log("💻   → 可见条目: 无")
+            }
+        } else {
+            // 已经到达滚动边界
+            let boundary = oldOffset == 0 ? "顶部边界" : "底部边界"
+            Debugger.log("💻   → 已到达\(boundary)，contentOffset保持不变: \(String(format: "%.1f", oldOffset))")
+            
+            // 即使到达边界，也输出当前可见条目
+            let visible = calculateVisibleIndices()
+            if let first = visible.first, let last = visible.last {
+                let visibleCount = visible.indices.count
+                if visibleCount <= 5 {
+                    let indexList = visible.indices.map { "#\($0)" }.joined(separator: ", ")
+                    Debugger.log("💻   → 可见条目: [\(indexList)] (共\(visibleCount)个)")
+                } else {
+                    Debugger.log("💻   → 可见条目: #\(first) ~ #\(last) (共\(visibleCount)个)")
+                }
+            }
+            
+            super.scrollWheel(with: event)
+        }
     }
     
-    // 处理鼠标拖动（可选，如果想支持拖动滚动）
+    // 处理鼠标点击，确保视图成为第一响应者
+    override func mouseDown(with event: NSEvent) {
+        // 接受第一响应者状态，以便接收后续的滚动和键盘事件
+        if let window = window, window.firstResponder != self {
+            window.makeFirstResponder(self)
+            Debugger.log("💻 mouseDown: 视图成为第一响应者")
+        }
+        super.mouseDown(with: event)
+    }
+    
+    // 处理鼠标拖动（可选，支持拖动滚动）
     override func mouseDragged(with event: NSEvent) {
-        // 更新 contentOffset（注意：向上拖动时 deltaY 为负，contentOffset 应增加）
-        contentOffset -= event.deltaY
+        // 记录原始输入
+        let inputDirection = event.deltaY < 0 ? "向上↑" : (event.deltaY > 0 ? "向下↓" : "静止")
+        Debugger.log("💻 [鼠标拖动] 输入: \(inputDirection), deltaY=\(event.deltaY)")
+        
+        // 更新 contentOffset（向上拖动时 deltaY 为负，contentOffset 应增加）
+        // 应用滚动倍数
+        let oldOffset = contentOffset
+        contentOffset -= event.deltaY * scrollMultiplier
+        let newOffset = contentOffset
+        
+        // 输出倍数效果
+        if scrollMultiplier != 1.0 {
+            Debugger.log("💻   → 倍数效果: 输入\(String(format: "%.1f", event.deltaY))px × \(scrollMultiplier) = 滚动\(String(format: "%.1f", event.deltaY * scrollMultiplier))px")
+        }
+        
+        // 分析列表移动方向
+        if newOffset != oldOffset {
+            let offsetChange = newOffset - oldOffset
+            let listMoveDirection = offsetChange > 0 ? "列表向上移动↑" : "列表向下移动↓"
+            let visibleContent = offsetChange > 0 ? "下方内容变可见" : "上方内容变可见"
+            
+            Debugger.log("💻   → contentOffset: \(String(format: "%.1f", oldOffset)) → \(String(format: "%.1f", newOffset)) (变化: \(String(format: "%+.1f", offsetChange)))")
+            Debugger.log("💻   → \(listMoveDirection), \(visibleContent)")
+            
+            // 计算并输出可见条目
+            let visible = calculateVisibleIndices()
+            if let first = visible.first, let last = visible.last {
+                let visibleCount = visible.indices.count
+                if visibleCount <= 5 {
+                    // 如果可见条目少，显示所有序号
+                    let indexList = visible.indices.map { "#\($0)" }.joined(separator: ", ")
+                    Debugger.log("💻   → 可见条目: [\(indexList)] (共\(visibleCount)个)")
+                } else {
+                    // 如果可见条目多，只显示范围
+                    Debugger.log("💻   → 可见条目: #\(first) ~ #\(last) (共\(visibleCount)个)")
+                }
+            } else {
+                Debugger.log("💻   → 可见条目: 无")
+            }
+        } else {
+            // 已经到达滚动边界
+            let boundary = oldOffset == 0 ? "顶部边界" : "底部边界"
+            Debugger.log("💻   → 已到达\(boundary)，contentOffset保持不变: \(String(format: "%.1f", oldOffset))")
+            
+            // 即使到达边界，也输出当前可见条目
+            let visible = calculateVisibleIndices()
+            if let first = visible.first, let last = visible.last {
+                let visibleCount = visible.indices.count
+                if visibleCount <= 5 {
+                    let indexList = visible.indices.map { "#\($0)" }.joined(separator: ", ")
+                    Debugger.log("💻   → 可见条目: [\(indexList)] (共\(visibleCount)个)")
+                } else {
+                    Debugger.log("💻   → 可见条目: #\(first) ~ #\(last) (共\(visibleCount)个)")
+                }
+            }
+        }
     }
     
     /// 更新视图的内容大小
@@ -396,12 +633,47 @@ class EventListDrawViewMac: NSView {
         return itemCount * EventEntity.itemHeight + spacingCount * EventEntity.itemSpacing + 24
     }
     
+    /// 计算当前可见的条目索引范围
+    /// 返回值：(firstVisibleIndex, lastVisibleIndex, visibleIndices)
+    private func calculateVisibleIndices() -> (first: Int?, last: Int?, indices: [Int]) {
+        guard !records.isEmpty else { return (nil, nil, []) }
+        
+        let drawingHeight = customHeight ?? bounds.height
+        let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
+        
+        var visibleIndices: [Int] = []
+        var yOffset: CGFloat = 12 - contentOffset
+        
+        for (index, _) in records.enumerated() {
+            let itemRect = CGRect(
+                x: drawingBounds.minX + 12,
+                y: drawingBounds.minY + yOffset,
+                width: drawingBounds.width - 24,
+                height: EventEntity.itemHeight
+            )
+            
+            // 检查是否在可见区域内
+            if itemRect.maxY >= drawingBounds.minY && itemRect.minY <= drawingBounds.maxY {
+                visibleIndices.append(index)
+            }
+            
+            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
+            
+            // 提前退出：如果已经完全超出底部
+            if itemRect.minY > drawingBounds.maxY {
+                break
+            }
+        }
+        
+        let first = visibleIndices.first
+        let last = visibleIndices.last
+        return (first, last, visibleIndices)
+    }
+    
     override var intrinsicContentSize: NSSize {
         // 优先使用自定义尺寸，否则使用计算值
         let width = customWidth ?? NSView.noIntrinsicMetric
         let height = customHeight ?? calculateTotalHeight()
-        
-        Debugger.log("💻 macOS intrinsicContentSize: width=\(width == NSView.noIntrinsicMetric ? "自动" : "\(width)"), height=\(height)")
         
         return NSSize(width: width, height: height)
     }
@@ -412,17 +684,10 @@ class EventListDrawViewMac: NSView {
         
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         
-        // 输出屏幕可用区域调试信息
-        Debugger.log("💻 macOS EventList 绘制区域信息:")
-        Debugger.log("💻 视图 bounds: width=\(bounds.width), height=\(bounds.height)")
-        Debugger.log("💻 自定义尺寸: width=\(customWidth.map { "\($0)" } ?? "nil"), height=\(customHeight.map { "\($0)" } ?? "nil")")
-        
         // 确定绘制区域：根据 customWidth 和 customHeight 构造，或使用 bounds
         let drawingWidth = customWidth ?? bounds.width
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
-        
-        Debugger.log("💻 实际绘制区域: width=\(drawingBounds.width), height=\(drawingBounds.height)")
         
         // 保存上下文状态并添加裁剪区域（防止超出边界绘制）
         context.saveGState()
@@ -459,7 +724,7 @@ class EventListDrawViewMac: NSView {
             if itemRect.minY > drawingBounds.maxY {
                 let remainingCount = records.count - index - 1
                 skippedCount += remainingCount
-                Debugger.log("💻 EventEntity[\(index)] 已超出可见区域底部，跳过剩余 \(remainingCount) 个")
+                // Debugger.log("💻 EventEntity[\(index)] 已超出可见区域底部，跳过剩余 \(remainingCount) 个")
                 break
             }
         }
@@ -476,14 +741,14 @@ class EventListDrawViewMac: NSView {
         context.restoreGState()
         
         // 输出虚拟化渲染统计
-        Debugger.log("💻 虚拟化渲染统计:")
-        Debugger.log("💻   - 总 EventEntity 数: \(records.count)")
-        Debugger.log("💻   - 实际绘制数: \(visibleCount)")
-        Debugger.log("💻   - 跳过绘制数: \(skippedCount)")
-        if records.count > 0 {
-            let efficiency = Double(visibleCount) / Double(records.count) * 100
-            Debugger.log("💻   - 渲染效率: \(String(format: "%.1f%%", efficiency)) (仅绘制可见部分)")
-        }
+        // Debugger.log("💻 虚拟化渲染统计:")
+        // Debugger.log("💻   - 总 EventEntity 数: \(records.count)")
+        // Debugger.log("💻   - 实际绘制数: \(visibleCount)")
+        // Debugger.log("💻   - 跳过绘制数: \(skippedCount)")
+        // if records.count > 0 {
+        //     let efficiency = Double(visibleCount) / Double(records.count) * 100
+        //     Debugger.log("💻   - 渲染效率: \(String(format: "%.1f%%", efficiency)) (仅绘制可见部分)")
+        // }
     }
 }
 
