@@ -496,27 +496,40 @@ class EventListDrawViewMac: NSView {
             return
         }
         
+        // 检查窗口是否有焦点，避免窗口切换时触发 NSXPCDecoder 错误
+        let hasFocus = window?.isKeyWindow ?? false
+        
         // event.hasPreciseScrollingDeltas:
         // - true: 触摸板滚动（平滑、连续的小值）
         // - false: 鼠标滚轮（离散的大值）
         
+        // ⚠️ hasPreciseScrollingDeltas 可能也会触发 NSXPCDecoder 错误，但这个属性是必须的
+        // 如果仍有问题，可以注释掉设备类型判断，改为固定字符串
         let deviceType = event.hasPreciseScrollingDeltas ? "触摸板" : "鼠标滚轮"
+        // let deviceType = "输入设备"  // ← 备用方案：不判断设备类型
         
-        // 输出原始输入数据（详细版）
-        Debugger.log("💻 [\(deviceType)] ====== 原始输入数据 ======")
-        Debugger.log("💻   hasPreciseScrollingDeltas: \(event.hasPreciseScrollingDeltas)")
-        Debugger.log("💻   deltaX: \(event.deltaX)")
-        Debugger.log("💻   deltaY: \(event.deltaY)")
-        Debugger.log("💻   deltaZ: \(event.deltaZ)")
-        Debugger.log("💻   scrollingDeltaX: \(event.scrollingDeltaX)")
-        Debugger.log("💻   scrollingDeltaY: \(event.scrollingDeltaY)")
-        Debugger.log("💻   phase: \(event.phase.rawValue)")
-        Debugger.log("💻   momentumPhase: \(event.momentumPhase.rawValue)")
-        Debugger.log("💻   isDirectionInvertedFromDevice: \(event.isDirectionInvertedFromDevice)")
-        
-        // 记录原始输入
-        let inputDirection = event.deltaY > 0 ? "向上↑" : (event.deltaY < 0 ? "向下↓" : "静止")
-        Debugger.log("💻 [\(deviceType)] 输入: \(inputDirection), deltaY=\(event.deltaY), phase=\(event.phase.rawValue)")
+        // 只在窗口有焦点时输出详细日志
+        if hasFocus {
+            // ⚠️ 以下代码可能触发 NSXPCDecoder 错误（访问 NSEvent 深层属性导致序列化问题）
+            // 暂时注释掉，如需深度调试再启用
+            
+            // // 输出原始输入数据（详细版）
+            // Debugger.log("💻 [\(deviceType)] ====== 原始输入数据 ======")
+            // Debugger.log("💻   hasPreciseScrollingDeltas: \(event.hasPreciseScrollingDeltas)")
+            // Debugger.log("💻   deltaX: \(event.deltaX)")
+            // Debugger.log("💻   deltaY: \(event.deltaY)")
+            // Debugger.log("💻   deltaZ: \(event.deltaZ)")
+            // Debugger.log("💻   scrollingDeltaX: \(event.scrollingDeltaX)")  // ← 可能触发序列化
+            // Debugger.log("💻   scrollingDeltaY: \(event.scrollingDeltaY)")  // ← 可能触发序列化
+            // Debugger.log("💻   phase: \(event.phase.rawValue)")  // ← 可能触发序列化
+            // Debugger.log("💻   momentumPhase: \(event.momentumPhase.rawValue)")  // ← 可能触发序列化
+            // Debugger.log("💻   isDirectionInvertedFromDevice: \(event.isDirectionInvertedFromDevice)")  // ← 可能触发序列化
+            
+            // 记录原始输入（简化版，只使用基本属性）
+            let inputDirection = event.deltaY > 0 ? "向上↑" : (event.deltaY < 0 ? "向下↓" : "静止")
+            Debugger.log("💻 [\(deviceType)] 输入: \(inputDirection), deltaY=\(event.deltaY)")
+            // Debugger.log("💻 [\(deviceType)] 输入: \(inputDirection), deltaY=\(event.deltaY), phase=\(event.phase.rawValue)")  // ← phase 可能触发序列化
+        }
         
         // 更新 contentOffset（传统滚动：向上推时 deltaY 为正，contentOffset 应减少，视窗向上移动）
         // 应用滚动倍数
@@ -529,44 +542,48 @@ class EventListDrawViewMac: NSView {
         //     Debugger.log("💻   → 倍数效果: 输入\(String(format: "%.1f", event.deltaY))px × \(scrollMultiplier) = 滚动\(String(format: "%.1f", event.deltaY * scrollMultiplier))px")
         // }
         
-        // 分析列表移动方向
+        // 分析列表移动方向（只在窗口有焦点时输出日志）
         if newOffset != oldOffset {
-            let offsetChange = newOffset - oldOffset
-            let listMoveDirection = offsetChange > 0 ? "列表向上移动↑" : "列表向下移动↓"
-            let visibleContent = offsetChange > 0 ? "下方内容变可见" : "上方内容变可见"
-            
-            Debugger.log("💻   → contentOffset: \(String(format: "%.1f", oldOffset)) → \(String(format: "%.1f", newOffset)) (变化: \(String(format: "%+.1f", offsetChange)))")
-            Debugger.log("💻   → \(listMoveDirection), \(visibleContent)")
-            
-            // 计算并输出可见条目
-            let visible = calculateVisibleIndices()
-            if let first = visible.first, let last = visible.last {
-                let visibleCount = visible.indices.count
-                if visibleCount <= 5 {
-                    // 如果可见条目少，显示所有序号
-                    let indexList = visible.indices.map { "#\($0)" }.joined(separator: ", ")
-                    Debugger.log("💻   → 可见条目: [\(indexList)] (共\(visibleCount)个)")
+            if hasFocus {
+                let offsetChange = newOffset - oldOffset
+                let listMoveDirection = offsetChange > 0 ? "列表向上移动↑" : "列表向下移动↓"
+                let visibleContent = offsetChange > 0 ? "下方内容变可见" : "上方内容变可见"
+                
+                Debugger.log("💻   → contentOffset: \(String(format: "%.1f", oldOffset)) → \(String(format: "%.1f", newOffset)) (变化: \(String(format: "%+.1f", offsetChange)))")
+                Debugger.log("💻   → \(listMoveDirection), \(visibleContent)")
+                
+                // 计算并输出可见条目
+                let visible = calculateVisibleIndices()
+                if let first = visible.first, let last = visible.last {
+                    let visibleCount = visible.indices.count
+                    if visibleCount <= 5 {
+                        // 如果可见条目少，显示所有序号
+                        let indexList = visible.indices.map { "#\($0)" }.joined(separator: ", ")
+                        Debugger.log("💻   → 可见条目: [\(indexList)] (共\(visibleCount)个)")
+                    } else {
+                        // 如果可见条目多，只显示范围
+                        Debugger.log("💻   → 可见条目: #\(first) ~ #\(last) (共\(visibleCount)个)")
+                    }
                 } else {
-                    // 如果可见条目多，只显示范围
-                    Debugger.log("💻   → 可见条目: #\(first) ~ #\(last) (共\(visibleCount)个)")
+                    Debugger.log("💻   → 可见条目: 无")
                 }
-            } else {
-                Debugger.log("💻   → 可见条目: 无")
             }
         } else {
-            // 已经到达滚动边界
-            let boundary = oldOffset == 0 ? "顶部边界" : "底部边界"
-            Debugger.log("💻   → 已到达\(boundary)，contentOffset保持不变: \(String(format: "%.1f", oldOffset))")
-            
-            // 即使到达边界，也输出当前可见条目
-            let visible = calculateVisibleIndices()
-            if let first = visible.first, let last = visible.last {
-                let visibleCount = visible.indices.count
-                if visibleCount <= 5 {
-                    let indexList = visible.indices.map { "#\($0)" }.joined(separator: ", ")
-                    Debugger.log("💻   → 可见条目: [\(indexList)] (共\(visibleCount)个)")
-                } else {
-                    Debugger.log("💻   → 可见条目: #\(first) ~ #\(last) (共\(visibleCount)个)")
+            if hasFocus {
+                // 已经到达滚动边界
+                let boundary = oldOffset == 0 ? "顶部边界" : "底部边界"
+                Debugger.log("💻   → 已到达\(boundary)，contentOffset保持不变: \(String(format: "%.1f", oldOffset))")
+                
+                // 即使到达边界，也输出当前可见条目
+                let visible = calculateVisibleIndices()
+                if let first = visible.first, let last = visible.last {
+                    let visibleCount = visible.indices.count
+                    if visibleCount <= 5 {
+                        let indexList = visible.indices.map { "#\($0)" }.joined(separator: ", ")
+                        Debugger.log("💻   → 可见条目: [\(indexList)] (共\(visibleCount)个)")
+                    } else {
+                        Debugger.log("💻   → 可见条目: #\(first) ~ #\(last) (共\(visibleCount)个)")
+                    }
                 }
             }
             
@@ -591,9 +608,14 @@ class EventListDrawViewMac: NSView {
             return
         }
         
-        // 记录原始输入
-        let inputDirection = event.deltaY < 0 ? "向上↑" : (event.deltaY > 0 ? "向下↓" : "静止")
-        Debugger.log("💻 [鼠标拖动] 输入: \(inputDirection), deltaY=\(event.deltaY)")
+        // 检查窗口是否有焦点
+        let hasFocus = window?.isKeyWindow ?? false
+        
+        // 记录原始输入（只在窗口有焦点时输出）
+        if hasFocus {
+            let inputDirection = event.deltaY < 0 ? "向上↑" : (event.deltaY > 0 ? "向下↓" : "静止")
+            Debugger.log("💻 [鼠标拖动] 输入: \(inputDirection), deltaY=\(event.deltaY)")
+        }
         
         // 更新 contentOffset（向上拖动时 deltaY 为负，contentOffset 应增加）
         // 应用滚动倍数
@@ -606,44 +628,48 @@ class EventListDrawViewMac: NSView {
         //     Debugger.log("💻   → 倍数效果: 输入\(String(format: "%.1f", event.deltaY))px × \(scrollMultiplier) = 滚动\(String(format: "%.1f", event.deltaY * scrollMultiplier))px")
         // }
         
-        // 分析列表移动方向
+        // 分析列表移动方向（只在窗口有焦点时输出日志）
         if newOffset != oldOffset {
-            let offsetChange = newOffset - oldOffset
-            let listMoveDirection = offsetChange > 0 ? "列表向上移动↑" : "列表向下移动↓"
-            let visibleContent = offsetChange > 0 ? "下方内容变可见" : "上方内容变可见"
-            
-            Debugger.log("💻   → contentOffset: \(String(format: "%.1f", oldOffset)) → \(String(format: "%.1f", newOffset)) (变化: \(String(format: "%+.1f", offsetChange)))")
-            Debugger.log("💻   → \(listMoveDirection), \(visibleContent)")
-            
-            // 计算并输出可见条目
-            let visible = calculateVisibleIndices()
-            if let first = visible.first, let last = visible.last {
-                let visibleCount = visible.indices.count
-                if visibleCount <= 5 {
-                    // 如果可见条目少，显示所有序号
-                    let indexList = visible.indices.map { "#\($0)" }.joined(separator: ", ")
-                    Debugger.log("💻   → 可见条目: [\(indexList)] (共\(visibleCount)个)")
+            if hasFocus {
+                let offsetChange = newOffset - oldOffset
+                let listMoveDirection = offsetChange > 0 ? "列表向上移动↑" : "列表向下移动↓"
+                let visibleContent = offsetChange > 0 ? "下方内容变可见" : "上方内容变可见"
+                
+                Debugger.log("💻   → contentOffset: \(String(format: "%.1f", oldOffset)) → \(String(format: "%.1f", newOffset)) (变化: \(String(format: "%+.1f", offsetChange)))")
+                Debugger.log("💻   → \(listMoveDirection), \(visibleContent)")
+                
+                // 计算并输出可见条目
+                let visible = calculateVisibleIndices()
+                if let first = visible.first, let last = visible.last {
+                    let visibleCount = visible.indices.count
+                    if visibleCount <= 5 {
+                        // 如果可见条目少，显示所有序号
+                        let indexList = visible.indices.map { "#\($0)" }.joined(separator: ", ")
+                        Debugger.log("💻   → 可见条目: [\(indexList)] (共\(visibleCount)个)")
+                    } else {
+                        // 如果可见条目多，只显示范围
+                        Debugger.log("💻   → 可见条目: #\(first) ~ #\(last) (共\(visibleCount)个)")
+                    }
                 } else {
-                    // 如果可见条目多，只显示范围
-                    Debugger.log("💻   → 可见条目: #\(first) ~ #\(last) (共\(visibleCount)个)")
+                    Debugger.log("💻   → 可见条目: 无")
                 }
-            } else {
-                Debugger.log("💻   → 可见条目: 无")
             }
         } else {
-            // 已经到达滚动边界
-            let boundary = oldOffset == 0 ? "顶部边界" : "底部边界"
-            Debugger.log("💻   → 已到达\(boundary)，contentOffset保持不变: \(String(format: "%.1f", oldOffset))")
-            
-            // 即使到达边界，也输出当前可见条目
-            let visible = calculateVisibleIndices()
-            if let first = visible.first, let last = visible.last {
-                let visibleCount = visible.indices.count
-                if visibleCount <= 5 {
-                    let indexList = visible.indices.map { "#\($0)" }.joined(separator: ", ")
-                    Debugger.log("💻   → 可见条目: [\(indexList)] (共\(visibleCount)个)")
-                } else {
-                    Debugger.log("💻   → 可见条目: #\(first) ~ #\(last) (共\(visibleCount)个)")
+            if hasFocus {
+                // 已经到达滚动边界
+                let boundary = oldOffset == 0 ? "顶部边界" : "底部边界"
+                Debugger.log("💻   → 已到达\(boundary)，contentOffset保持不变: \(String(format: "%.1f", oldOffset))")
+                
+                // 即使到达边界，也输出当前可见条目
+                let visible = calculateVisibleIndices()
+                if let first = visible.first, let last = visible.last {
+                    let visibleCount = visible.indices.count
+                    if visibleCount <= 5 {
+                        let indexList = visible.indices.map { "#\($0)" }.joined(separator: ", ")
+                        Debugger.log("💻   → 可见条目: [\(indexList)] (共\(visibleCount)个)")
+                    } else {
+                        Debugger.log("💻   → 可见条目: #\(first) ~ #\(last) (共\(visibleCount)个)")
+                    }
                 }
             }
         }
