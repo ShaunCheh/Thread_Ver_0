@@ -151,7 +151,7 @@ class EventListDrawView: UIView {
         return CGSize(width: width, height: height)
     }
     
-    /// 绘制所有 EventEntity
+    /// 绘制所有 EventEntity（带虚拟化渲染优化）
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
         
@@ -167,15 +167,15 @@ class EventListDrawView: UIView {
         
         Debugger.log("📱 实际绘制区域: width=\(drawingBounds.width), height=\(drawingBounds.height)")
         
-        // 如果需要显示边界，绘制边框
-        if showBorder {
-            let borderPath = UIBezierPath(rect: drawingBounds)
-            context.setStrokeColor(UIColor.systemBlue.cgColor)
-            context.setLineWidth(2)
-            borderPath.stroke()
-        }
+        // 保存上下文状态并添加裁剪区域（防止超出边界绘制）
+        context.saveGState()
+        context.clip(to: drawingBounds)
         
         var yOffset: CGFloat = 12  // 顶部 padding
+        
+        // 虚拟化渲染统计
+        var visibleCount = 0
+        var skippedCount = 0
         
         for (index, record) in records.enumerated() {
             let itemRect = CGRect(
@@ -185,11 +185,47 @@ class EventListDrawView: UIView {
                 height: EventEntity.itemHeight
             )
             
-            // 调用 EventEntity 的静态绘制方法
-            EventEntity.draw(record: record, in: itemRect, context: context)
+            // 虚拟化渲染：只绘制在可见区域内的 EventEntity
+            if itemRect.maxY >= drawingBounds.minY && itemRect.minY <= drawingBounds.maxY {
+                // 在可见区域内，执行绘制
+                EventEntity.draw(record: record, in: itemRect, context: context)
+                visibleCount += 1
+            } else {
+                // 不在可见区域内，跳过绘制
+                skippedCount += 1
+            }
             
             // 移动到下一个 EventEntity 的位置
             yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
+            
+            // 提前退出优化：如果当前 item 已完全超出底部，后续 item 都不可见
+            if itemRect.minY > drawingBounds.maxY {
+                let remainingCount = records.count - index - 1
+                skippedCount += remainingCount
+                Debugger.log("📱 EventEntity[\(index)] 已超出可见区域底部，跳过剩余 \(remainingCount) 个")
+                break
+            }
+        }
+        
+        // 最后绘制边框（确保边框在所有 EventEntity 之上，不被遮挡）
+        if showBorder {
+            let borderPath = UIBezierPath(rect: drawingBounds)
+            context.setStrokeColor(UIColor.systemBlue.cgColor)
+            context.setLineWidth(2)
+            borderPath.stroke()
+        }
+        
+        // 恢复上下文状态
+        context.restoreGState()
+        
+        // 输出虚拟化渲染统计
+        Debugger.log("📱 虚拟化渲染统计:")
+        Debugger.log("📱   - 总 EventEntity 数: \(records.count)")
+        Debugger.log("📱   - 实际绘制数: \(visibleCount)")
+        Debugger.log("📱   - 跳过绘制数: \(skippedCount)")
+        if records.count > 0 {
+            let efficiency = Double(visibleCount) / Double(records.count) * 100
+            Debugger.log("📱   - 渲染效率: \(String(format: "%.1f%%", efficiency)) (仅绘制可见部分)")
         }
     }
 }
@@ -286,7 +322,7 @@ class EventListDrawViewMac: NSView {
         return NSSize(width: width, height: height)
     }
     
-    /// 绘制所有 EventEntity
+    /// 绘制所有 EventEntity（带虚拟化渲染优化）
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         
@@ -304,15 +340,15 @@ class EventListDrawViewMac: NSView {
         
         Debugger.log("💻 实际绘制区域: width=\(drawingBounds.width), height=\(drawingBounds.height)")
         
-        // 如果需要显示边界，绘制边框
-        if showBorder {
-            let borderPath = NSBezierPath(rect: drawingBounds)
-            NSColor.systemBlue.setStroke()
-            borderPath.lineWidth = 2
-            borderPath.stroke()
-        }
+        // 保存上下文状态并添加裁剪区域（防止超出边界绘制）
+        context.saveGState()
+        context.clip(to: drawingBounds)
         
         var yOffset: CGFloat = 12  // 顶部 padding
+        
+        // 虚拟化渲染统计
+        var visibleCount = 0
+        var skippedCount = 0
         
         for (index, record) in records.enumerated() {
             let itemRect = CGRect(
@@ -322,11 +358,47 @@ class EventListDrawViewMac: NSView {
                 height: EventEntity.itemHeight
             )
             
-            // 调用 EventEntity 的静态绘制方法
-            EventEntity.draw(record: record, in: itemRect, context: context)
+            // 虚拟化渲染：只绘制在可见区域内的 EventEntity
+            if itemRect.maxY >= drawingBounds.minY && itemRect.minY <= drawingBounds.maxY {
+                // 在可见区域内，执行绘制
+                EventEntity.draw(record: record, in: itemRect, context: context)
+                visibleCount += 1
+            } else {
+                // 不在可见区域内，跳过绘制
+                skippedCount += 1
+            }
             
             // 移动到下一个 EventEntity 的位置
             yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
+            
+            // 提前退出优化：如果当前 item 已完全超出底部，后续 item 都不可见
+            if itemRect.minY > drawingBounds.maxY {
+                let remainingCount = records.count - index - 1
+                skippedCount += remainingCount
+                Debugger.log("💻 EventEntity[\(index)] 已超出可见区域底部，跳过剩余 \(remainingCount) 个")
+                break
+            }
+        }
+        
+        // 最后绘制边框（确保边框在所有 EventEntity 之上，不被遮挡）
+        if showBorder {
+            let borderPath = NSBezierPath(rect: drawingBounds)
+            NSColor.systemBlue.setStroke()
+            borderPath.lineWidth = 2
+            borderPath.stroke()
+        }
+        
+        // 恢复上下文状态
+        context.restoreGState()
+        
+        // 输出虚拟化渲染统计
+        Debugger.log("💻 虚拟化渲染统计:")
+        Debugger.log("💻   - 总 EventEntity 数: \(records.count)")
+        Debugger.log("💻   - 实际绘制数: \(visibleCount)")
+        Debugger.log("💻   - 跳过绘制数: \(skippedCount)")
+        if records.count > 0 {
+            let efficiency = Double(visibleCount) / Double(records.count) * 100
+            Debugger.log("💻   - 渲染效率: \(String(format: "%.1f%%", efficiency)) (仅绘制可见部分)")
         }
     }
 }
