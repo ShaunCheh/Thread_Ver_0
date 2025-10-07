@@ -1,5 +1,5 @@
 //
-//  ItemList.swift
+//  EventList.swift
 //  Thread_Ver_0
 //
 //  Created by Shaun on 2025/10/7.
@@ -13,26 +13,26 @@ import UIKit
 import AppKit
 #endif
 
-/// ItemList - 自绘制的列表视图组件
+/// EventList - 自绘制的列表视图组件
 /// 使用 ViewRepresentable 包装原生视图，一次性绘制所有 EventEntity
-struct ItemList: View {
+struct EventList: View {
     let records: [Record]
     
     var body: some View {
         #if os(iOS)
-        ItemListViewiOS(records: records)
+        EventListViewiOS(records: records)
             .onAppear {
-                Debugger.log("📋 ItemList显示(iOS)，记录数: \(records.count)")
+                Debugger.log("📋 EventList显示(iOS)，记录数: \(records.count)")
                 for (index, record) in records.enumerated() {
-                    Debugger.log("📋 Item[\(index)]: \(record.detail.prefix(30))...")
+                    Debugger.log("📋 EventEntity[\(index)]: \(record.detail.prefix(30))...")
                 }
             }
         #elseif os(macOS)
-        ItemListViewMacOS(records: records)
+        EventListViewMacOS(records: records)
             .onAppear {
-                Debugger.log("📋 ItemList显示(macOS)，记录数: \(records.count)")
+                Debugger.log("📋 EventList显示(macOS)，记录数: \(records.count)")
                 for (index, record) in records.enumerated() {
-                    Debugger.log("📋 Item[\(index)]: \(record.detail.prefix(30))...")
+                    Debugger.log("📋 EventEntity[\(index)]: \(record.detail.prefix(30))...")
                 }
             }
         #endif
@@ -44,18 +44,18 @@ struct ItemList: View {
 #if os(iOS)
 
 /// iOS平台：UIViewRepresentable包装器
-/// 文件路径：Thread_Ver_0/ItemList.swift
-struct ItemListViewiOS: UIViewRepresentable {
+/// 文件路径：Thread_Ver_0/EventList.swift
+struct EventListViewiOS: UIViewRepresentable {
     let records: [Record]
     
-    func makeUIView(context: Context) -> ItemListDrawView {
-        let view = ItemListDrawView()
+    func makeUIView(context: Context) -> EventListDrawView {
+        let view = EventListDrawView()
         view.records = records
         view.backgroundColor = .clear
         return view
     }
     
-    func updateUIView(_ uiView: ItemListDrawView, context: Context) {
+    func updateUIView(_ uiView: EventListDrawView, context: Context) {
         uiView.records = records
         uiView.setNeedsDisplay()  // 触发重绘
     }
@@ -63,7 +63,7 @@ struct ItemListViewiOS: UIViewRepresentable {
 
 /// iOS平台：自定义绘制视图
 /// 功能：在一个 UIView 中批量绘制所有 EventEntity
-class ItemListDrawView: UIView {
+class EventListDrawView: UIView {
     var records: [Record] = [] {
         didSet {
             // 更新内容大小
@@ -119,17 +119,17 @@ class ItemListDrawView: UIView {
 #if os(macOS)
 
 /// macOS平台：NSViewRepresentable包装器
-/// 文件路径：Thread_Ver_0/ItemList.swift
-struct ItemListViewMacOS: NSViewRepresentable {
+/// 文件路径：Thread_Ver_0/EventList.swift
+struct EventListViewMacOS: NSViewRepresentable {
     let records: [Record]
     
-    func makeNSView(context: Context) -> ItemListDrawViewMac {
-        let view = ItemListDrawViewMac()
+    func makeNSView(context: Context) -> EventListDrawViewMac {
+        let view = EventListDrawViewMac()
         view.records = records
         return view
     }
     
-    func updateNSView(_ nsView: ItemListDrawViewMac, context: Context) {
+    func updateNSView(_ nsView: EventListDrawViewMac, context: Context) {
         nsView.records = records
         nsView.needsDisplay = true  // 触发重绘
     }
@@ -137,7 +137,7 @@ struct ItemListViewMacOS: NSViewRepresentable {
 
 /// macOS平台：自定义绘制视图
 /// 功能：在一个 NSView 中批量绘制所有 EventEntity
-class ItemListDrawViewMac: NSView {
+class EventListDrawViewMac: NSView {
     var records: [Record] = [] {
         didSet {
             updateContentSize()
@@ -200,6 +200,6 @@ class ItemListDrawViewMac: NSView {
     ]
     
     return ScrollView {
-        ItemList(records: sampleRecords)
+        EventList(records: sampleRecords)
     }
 }

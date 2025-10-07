@@ -15,7 +15,7 @@ import AppKit
 
 /// EventEntity - 纯绘制逻辑类（不是 SwiftUI View）
 /// 负责在给定的 CGRect 区域内绘制单个 Record
-/// 由 ItemList 调用进行批量绘制
+/// 由 EventList 调用进行批量绘制
 class EventEntity {
     static let itemHeight: CGFloat = 60
     static let itemSpacing: CGFloat = 8

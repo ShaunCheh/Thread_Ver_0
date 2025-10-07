@@ -75,8 +75,8 @@ struct RecordList: View {
                 .padding()
                 Spacer()
             } else {
-                // 显示ItemList
-                ItemList(records: records)
+                // 显示EventList
+                EventList(records: records)
             }
         }
         .onAppear {
