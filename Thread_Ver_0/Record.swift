@@ -38,8 +38,9 @@ struct Record: Codable {
     init(type: RecordType, detail: String, preceding: String? = nil) {
         self.uuid = UUID().uuidString
         
-        // 格式化时间为 YYYYMMdd_HHmmss
+        // 格式化时间为 YYYYMMdd_HHmmss (24小时制)
         let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")  // 确保使用24小时制，不受系统设置影响
         formatter.dateFormat = "yyyyMMdd_HHmmss"
         self.time = formatter.string(from: Date())
         
