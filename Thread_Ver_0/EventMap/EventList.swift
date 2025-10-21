@@ -261,7 +261,8 @@ class EventListDrawView: UIView {
         var visibleIndices: [Int] = []
         var yOffset: CGFloat = 12 - contentOffset
         
-        for (index, _) in records.enumerated() {
+        // 倒序遍历：最新的记录在最上面
+        for (reversedIndex, _) in records.reversed().enumerated() {
             let itemRect = CGRect(
                 x: drawingBounds.minX + 12,
                 y: drawingBounds.minY + yOffset,
@@ -269,9 +270,12 @@ class EventListDrawView: UIView {
                 height: EventEntity.itemHeight
             )
             
+            // 计算原始索引（用于日志输出）
+            let originalIndex = records.count - 1 - reversedIndex
+            
             // 检查是否在可见区域内
             if itemRect.maxY >= drawingBounds.minY && itemRect.minY <= drawingBounds.maxY {
-                visibleIndices.append(index)
+                visibleIndices.append(originalIndex)
             }
             
             yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
@@ -314,7 +318,8 @@ class EventListDrawView: UIView {
         var visibleCount = 0
         var skippedCount = 0
         
-        for (index, record) in records.enumerated() {
+        // 倒序显示：最新的记录在最上面
+        for (index, record) in records.reversed().enumerated() {
             let itemRect = CGRect(
                 x: drawingBounds.minX + 12,  // 左边距
                 y: drawingBounds.minY + yOffset,
@@ -699,7 +704,8 @@ class EventListDrawViewMac: NSView {
         var visibleIndices: [Int] = []
         var yOffset: CGFloat = 12 - contentOffset
         
-        for (index, _) in records.enumerated() {
+        // 倒序遍历：最新的记录在最上面
+        for (reversedIndex, _) in records.reversed().enumerated() {
             let itemRect = CGRect(
                 x: drawingBounds.minX + 12,
                 y: drawingBounds.minY + yOffset,
@@ -707,9 +713,12 @@ class EventListDrawViewMac: NSView {
                 height: EventEntity.itemHeight
             )
             
+            // 计算原始索引（用于日志输出）
+            let originalIndex = records.count - 1 - reversedIndex
+            
             // 检查是否在可见区域内
             if itemRect.maxY >= drawingBounds.minY && itemRect.minY <= drawingBounds.maxY {
-                visibleIndices.append(index)
+                visibleIndices.append(originalIndex)
             }
             
             yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
@@ -754,7 +763,8 @@ class EventListDrawViewMac: NSView {
         var visibleCount = 0
         var skippedCount = 0
         
-        for (index, record) in records.enumerated() {
+        // 倒序显示：最新的记录在最上面
+        for (index, record) in records.reversed().enumerated() {
             let itemRect = CGRect(
                 x: drawingBounds.minX + 12,  // 左边距
                 y: drawingBounds.minY + yOffset,
