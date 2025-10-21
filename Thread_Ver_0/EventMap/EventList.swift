@@ -344,16 +344,16 @@ class EventListDrawView: UIView {
             }
         }
         
-        // 最后绘制边框（确保边框在所有 EventEntity 之上，不被遮挡）
+        // 恢复上下文状态（结束内容裁剪）
+        context.restoreGState()
+        
+        // 在裁剪区域外绘制边框（边框固定，不随内容滚动）
         if showBorder {
             let borderPath = UIBezierPath(rect: drawingBounds)
             context.setStrokeColor(UIColor.systemBlue.cgColor)
             context.setLineWidth(2)
             borderPath.stroke()
         }
-        
-        // 恢复上下文状态
-        context.restoreGState()
         
         // 输出虚拟化渲染统计
         // Debugger.log("📱 虚拟化渲染统计:")
@@ -784,16 +784,16 @@ class EventListDrawViewMac: NSView {
             }
         }
         
-        // 最后绘制边框（确保边框在所有 EventEntity 之上，不被遮挡）
+        // 恢复上下文状态（结束内容裁剪）
+        context.restoreGState()
+        
+        // 在裁剪区域外绘制边框（边框固定，不随内容滚动）
         if showBorder {
             let borderPath = NSBezierPath(rect: drawingBounds)
             NSColor.systemBlue.setStroke()
             borderPath.lineWidth = 2
             borderPath.stroke()
         }
-        
-        // 恢复上下文状态
-        context.restoreGState()
         
         // 输出虚拟化渲染统计
         // Debugger.log("💻 虚拟化渲染统计:")
