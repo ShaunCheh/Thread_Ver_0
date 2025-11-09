@@ -145,6 +145,10 @@ class EventListDrawView: UIView {
     }
     
     private var panGestureRecognizer: UIPanGestureRecognizer!
+    private var tapGestureRecognizer: UITapGestureRecognizer!
+    
+    /// 状态：是否正在操作圆圈
+    private var isCircleTouching: Bool = false
     
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -157,13 +161,100 @@ class EventListDrawView: UIView {
     }
     
     private func setupGestures() {
+        // 添加点击手势识别（用于检测圆圈点击）
+        tapGestureRecognizer = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        addGestureRecognizer(tapGestureRecognizer)
+        
         // 添加拖动手势识别
         panGestureRecognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         addGestureRecognizer(panGestureRecognizer)
-        Debugger.log("📱 手势识别器已添加")
+        
+        // 设置手势优先级：点击手势失败后才触发拖动手势
+        panGestureRecognizer.require(toFail: tapGestureRecognizer)
+        
+        Debugger.log("📱 手势识别器已添加（点击 + 拖动）")
+    }
+    
+    /// 检测点击位置是否在某个绿色圆圈上
+    private func checkCircleTap(at point: CGPoint) -> Int? {
+        let drawingWidth = customWidth ?? bounds.width
+        let drawingHeight = customHeight ?? bounds.height
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+        
+        var yOffset: CGFloat = 12 - contentOffset
+        let circleRadius: CGFloat = 6
+        
+        for (index, _) in records.reversed().enumerated() {
+            let itemRect = CGRect(
+                x: drawingBounds.minX + 12,
+                y: drawingBounds.minY + yOffset,
+                width: drawingBounds.width - 24,
+                height: EventEntity.itemHeight
+            )
+            
+            // 计算圆圈中心位置
+            let circleCenterX = itemRect.maxX - circleRadius - 8
+            let circleCenterY = itemRect.midY
+            
+            // 检查点击点是否在圆圈范围内
+            let distance = sqrt(pow(point.x - circleCenterX, 2) + pow(point.y - circleCenterY, 2))
+            if distance <= circleRadius {
+                // 计算原始索引
+                let originalIndex = records.count - 1 - index
+                print("🎯 点击到圆圈，索引: #\(originalIndex)")
+                return originalIndex
+            }
+            
+            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
+            
+            // 如果已经超出可见区域底部，提前退出
+            if itemRect.minY > drawingBounds.maxY {
+                break
+            }
+        }
+        
+        return nil
+    }
+    
+    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+        let tapLocation = gesture.location(in: self)
+        
+        if let tappedIndex = checkCircleTap(at: tapLocation) {
+            // 点击到圆圈
+            let record = records[tappedIndex]
+            Debugger.success("🎯 [圆圈点击] 索引: #\(tappedIndex)")
+            Debugger.log("🎯    → 记录类型: \(record.type.rawValue)")
+            Debugger.log("🎯    → 记录内容: \(record.detail.prefix(30))...")
+            Debugger.log("🎯    → 点击位置: (\(String(format: "%.1f", tapLocation.x)), \(String(format: "%.1f", tapLocation.y)))")
+            // 注意：点击圆圈不会触发滚动，因为这是 tap gesture
+        }
     }
     
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        // 在手势开始时，检测是否点击了圆圈
+        if gesture.state == .began {
+            let touchLocation = gesture.location(in: self)
+            if let _ = checkCircleTap(at: touchLocation) {
+                isCircleTouching = true
+                Debugger.log("📱 [圆圈触摸开始] 状态: 正在操作圆圈，列表滚动已禁用")
+            } else {
+                isCircleTouching = false
+            }
+        }
+        
+        // 如果正在操作圆圈，阻止滚动
+        if isCircleTouching {
+            // 在手势结束或取消时，重置状态
+            if gesture.state == .ended || gesture.state == .cancelled {
+                isCircleTouching = false
+                Debugger.log("📱 [圆圈触摸结束] 状态已重置，列表滚动已启用")
+            } else {
+                Debugger.log("📱 [正在操作圆圈] 列表滚动被阻止")
+            }
+            gesture.setTranslation(.zero, in: self)
+            return
+        }
+        
         let translation = gesture.translation(in: self)
         
         // 如果是静止状态（translation.y=0），不输出任何日志
@@ -331,6 +422,21 @@ class EventListDrawView: UIView {
             if itemRect.maxY >= drawingBounds.minY && itemRect.minY <= drawingBounds.maxY {
                 // 在可见区域内，执行绘制
                 EventEntity.draw(record: record, in: itemRect, context: context)
+                
+                // 在右边绘制绿色圆形（垂直居中）
+                let circleRadius: CGFloat = 12
+                let circleCenterX = itemRect.maxX - circleRadius - 8  // 距离右边 8px
+                let circleCenterY = itemRect.midY  // 垂直居中
+                let circleRect = CGRect(
+                    x: circleCenterX - circleRadius,
+                    y: circleCenterY - circleRadius,
+                    width: circleRadius * 2,
+                    height: circleRadius * 2
+                )
+                
+                context.setFillColor(UIColor.green.cgColor)
+                context.fillEllipse(in: circleRect)
+                
                 visibleCount += 1
             } else {
                 // 不在可见区域内，跳过绘制
@@ -438,6 +544,9 @@ class EventListDrawViewMac: NSView {
     }
     
     var scrollMultiplier: CGFloat = 1.0  // 滚动倍数（输入到列表移动的比例）
+    
+    /// 状态：是否正在操作圆圈
+    private var isCircleTouching: Bool = false
     
     // 滚动偏移量（向上滚动时增加）
     var contentOffset: CGFloat = 0 {
@@ -596,8 +705,67 @@ class EventListDrawViewMac: NSView {
         }
     }
     
+    /// 检测点击位置是否在某个绿色圆圈上
+    private func checkCircleTap(at point: CGPoint) -> Int? {
+        let drawingWidth = customWidth ?? bounds.width
+        let drawingHeight = customHeight ?? bounds.height
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+        
+        var yOffset: CGFloat = 12 - contentOffset
+        let circleRadius: CGFloat = 6
+        
+        for (index, _) in records.reversed().enumerated() {
+            let itemRect = CGRect(
+                x: drawingBounds.minX + 12,
+                y: drawingBounds.minY + yOffset,
+                width: drawingBounds.width - 24,
+                height: EventEntity.itemHeight
+            )
+            
+            // 计算圆圈中心位置
+            let circleCenterX = itemRect.maxX - circleRadius - 8
+            let circleCenterY = itemRect.midY
+            
+            // 检查点击点是否在圆圈范围内
+            let distance = sqrt(pow(point.x - circleCenterX, 2) + pow(point.y - circleCenterY, 2))
+            if distance <= circleRadius {
+                // 计算原始索引
+                let originalIndex = records.count - 1 - index
+                return originalIndex
+            }
+            
+            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
+            
+            // 如果已经超出可见区域底部，提前退出
+            if itemRect.minY > drawingBounds.maxY {
+                break
+            }
+        }
+        
+        return nil
+    }
+    
     // 处理鼠标点击，确保视图成为第一响应者
     override func mouseDown(with event: NSEvent) {
+        let clickLocation = convert(event.locationInWindow, from: nil)
+        
+        // 检查是否点击到圆圈
+        if let tappedIndex = checkCircleTap(at: clickLocation) {
+            // 点击到圆圈，设置状态
+            isCircleTouching = true
+            let record = records[tappedIndex]
+            Debugger.success("🎯 [圆圈触摸开始] 索引: #\(tappedIndex)")
+            Debugger.log("🎯    → 记录类型: \(record.type.rawValue)")
+            Debugger.log("🎯    → 记录内容: \(record.detail.prefix(30))...")
+            Debugger.log("🎯    → 点击位置: (\(String(format: "%.1f", clickLocation.x)), \(String(format: "%.1f", clickLocation.y)))")
+            Debugger.log("💻 [圆圈触摸开始] 状态: 正在操作圆圈，列表滚动已禁用")
+            // 不继续传递事件
+            return
+        }
+        
+        // 没有点击圆圈，重置状态
+        isCircleTouching = false
+        
         // 接受第一响应者状态，以便接收后续的滚动和键盘事件
         if let window = window, window.firstResponder != self {
             window.makeFirstResponder(self)
@@ -606,8 +774,23 @@ class EventListDrawViewMac: NSView {
         super.mouseDown(with: event)
     }
     
+    override func mouseUp(with event: NSEvent) {
+        // 鼠标释放时，重置状态
+        if isCircleTouching {
+            isCircleTouching = false
+            Debugger.log("💻 [圆圈触摸结束] 状态已重置，列表滚动已启用")
+        }
+        super.mouseUp(with: event)
+    }
+    
     // 处理鼠标拖动（可选，支持拖动滚动）
     override func mouseDragged(with event: NSEvent) {
+        // 如果正在操作圆圈，阻止滚动
+        if isCircleTouching {
+            Debugger.log("💻 [正在操作圆圈] 列表滚动被阻止")
+            return
+        }
+        
         // 如果是静止状态（deltaY=0），不输出任何日志
         if event.deltaY == 0 {
             return
@@ -776,6 +959,21 @@ class EventListDrawViewMac: NSView {
             if itemRect.maxY >= drawingBounds.minY && itemRect.minY <= drawingBounds.maxY {
                 // 在可见区域内，执行绘制
                 EventEntity.draw(record: record, in: itemRect, context: context)
+                
+                // 在右边绘制绿色圆形（垂直居中）
+                let circleRadius: CGFloat = 6
+                let circleCenterX = itemRect.maxX - circleRadius - 8  // 距离右边 8px
+                let circleCenterY = itemRect.midY  // 垂直居中
+                let circleRect = CGRect(
+                    x: circleCenterX - circleRadius,
+                    y: circleCenterY - circleRadius,
+                    width: circleRadius * 2,
+                    height: circleRadius * 2
+                )
+                
+                context.setFillColor(NSColor.green.cgColor)
+                context.fillEllipse(in: circleRect)
+                
                 visibleCount += 1
             } else {
                 // 不在可见区域内，跳过绘制
