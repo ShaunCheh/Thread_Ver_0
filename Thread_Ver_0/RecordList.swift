@@ -272,35 +272,16 @@ struct RecordList: View {
                 Debugger.log("📋 文件内容字节数: \(content.count)")
                 Debugger.log("📋 文件内容前100字符: \(String(content.prefix(100)))")
                 
-                // 按分号分割JSON记录（每个Record对象末尾有;分隔符）
-                let jsonObjects = content.components(separatedBy: ";")
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
-                
-                Debugger.log("📋 找到 \(jsonObjects.count) 个JSON对象（按;分割）")
-                
-                var loadedRecords: [Record] = []
-                
-                for (index, jsonString) in jsonObjects.enumerated() {
-                    Debugger.log("📋 处理第 \(index + 1) 个JSON对象，长度: \(jsonString.count)")
-                    Debugger.log("📋 JSON对象前50字符: \(String(jsonString.prefix(50)))")
-                    
-                    guard let data = jsonString.data(using: .utf8) else {
-                        Debugger.error("📋 第 \(index + 1) 个JSON无法转换为Data")
-                        continue
-                    }
-                    
-                    do {
-                        let record = try JSONDecoder().decode(Record.self, from: data)
-                        loadedRecords.append(record)
-                        Debugger.success("📋 第 \(index + 1) 个JSON解析成功: \(record.detail.prefix(20))...")
-                    } catch {
-                        Debugger.error("📋 第 \(index + 1) 个JSON解析失败: \(error.localizedDescription)")
-                        Debugger.log("📋 失败的JSON内容（前100字符）: \(String(jsonString.prefix(100)))")
-                    }
+                // 解析 JSON 数组
+                guard let data = content.data(using: .utf8) else {
+                    Debugger.error("📋 无法将文件内容转换为Data")
+                    throw NSError(domain: "RecordList", code: -2, userInfo: [NSLocalizedDescriptionKey: "无法转换文件内容"])
                 }
                 
-                Debugger.success("📋 总共解析成功 \(loadedRecords.count) 条记录")
+                let decoder = JSONDecoder()
+                let loadedRecords = try decoder.decode([Record].self, from: data)
+                
+                Debugger.success("📋 JSON数组解析成功，共 \(loadedRecords.count) 条记录")
                 
                 DispatchQueue.main.async {
                     self.records = loadedRecords

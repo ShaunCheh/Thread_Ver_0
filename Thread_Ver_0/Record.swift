@@ -102,7 +102,7 @@ class RecordFileWriter {
         return .success(())
     }
     
-    /// 追加记录到文件夹中的 defaultStore1.txt
+    /// 追加记录到文件夹中的 defaultStore1.txt（JSON数组格式）
     private static func appendRecordToFolderStore(_ record: Record) -> Result<Void, RecordError> {
         guard let folderPath = Config.shared.selectedFolderPath else {
             Debugger.error("📁 未选择文件夹，跳过写入 defaultStore1.txt")
@@ -110,11 +110,6 @@ class RecordFileWriter {
         }
         
         Debugger.log("📁 文件夹路径: \(folderPath)")
-        
-        guard let jsonString = record.toJSONString() else {
-            Debugger.error("📁 无法将记录转换为JSON字符串")
-            return .failure(.encodingFailed)
-        }
         
         // 获取文件夹 URL
         guard let folderURL = Config.shared.getAccessibleFolderURL() else {
@@ -150,22 +145,41 @@ class RecordFileWriter {
         let fileManager = Foundation.FileManager.default
         
         do {
-            // 读取现有内容（如果文件存在）
-            var content = ""
+            // 读取现有记录数组
+            var records: [Record] = []
+            
             if fileManager.fileExists(atPath: fileURL.path) {
-                Debugger.log("📁 文件已存在，读取现有内容")
-                content = try String(contentsOf: fileURL, encoding: .utf8)
+                Debugger.log("📁 文件已存在，读取现有记录数组")
+                let content = try String(contentsOf: fileURL, encoding: .utf8)
                 Debugger.log("📁 现有内容字节数: \(content.count)")
+                
+                if let data = content.data(using: .utf8), !content.isEmpty {
+                    let decoder = JSONDecoder()
+                    records = try decoder.decode([Record].self, from: data)
+                    Debugger.log("📁 成功解析现有记录数组，共 \(records.count) 条")
+                }
             } else {
                 Debugger.log("📁 文件不存在，将创建新文件")
             }
             
-            // 追加新记录
-            content += jsonString + "\n"
-            Debugger.log("📁 准备写入，总字节数: \(content.count)")
+            // 追加新记录到数组
+            records.append(record)
+            Debugger.log("📁 追加新记录后，共 \(records.count) 条记录")
+            
+            // 编码为 JSON 数组
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let jsonData = try encoder.encode(records)
+            
+            guard let jsonString = String(data: jsonData, encoding: .utf8) else {
+                Debugger.error("📁 无法将JSON数据转换为字符串")
+                return .failure(.encodingFailed)
+            }
+            
+            Debugger.log("📁 准备写入JSON数组，总字节数: \(jsonString.count)")
             
             // 写入文件
-            try content.write(to: fileURL, atomically: true, encoding: .utf8)
+            try jsonString.write(to: fileURL, atomically: true, encoding: .utf8)
             Debugger.success("📁 defaultStore1.txt 写入成功！")
             
             // 验证写入
@@ -181,18 +195,11 @@ class RecordFileWriter {
     }
     
     static func appendRecord(_ record: Record, to filePath: String) -> Result<Void, RecordError> {
-        Debugger.log("开始追加记录到文件")
+        Debugger.log("开始追加记录到文件（JSON数组格式）")
         Debugger.log("文件路径: \(filePath)")
         Debugger.log("记录UUID: \(record.uuid)")
         Debugger.log("记录类型: \(record.type.rawValue)")
         Debugger.log("记录详情: \(record.detail)")
-        
-        guard let jsonString = record.toJSONString() else {
-            Debugger.error("无法将记录转换为JSON字符串")
-            return .failure(.encodingFailed)
-        }
-        
-        Debugger.log("JSON字符串生成成功:\n\(jsonString)")
         
         // iOS: 尝试从bookmark获取URL
         #if os(iOS)
@@ -241,19 +248,38 @@ class RecordFileWriter {
                 Debugger.log("目录已存在")
             }
             
-            // 读取现有内容（如果文件存在）
-            var content = ""
+            // 读取现有记录数组
+            var records: [Record] = []
+            
             if fileManager.fileExists(atPath: fileURL.path) {
-                Debugger.log("文件已存在，读取现有内容")
-                content = try String(contentsOf: fileURL, encoding: .utf8)
+                Debugger.log("文件已存在，读取现有记录数组")
+                let content = try String(contentsOf: fileURL, encoding: .utf8)
                 Debugger.log("现有内容字节数: \(content.count)")
+                
+                if let data = content.data(using: .utf8), !content.isEmpty {
+                    let decoder = JSONDecoder()
+                    records = try decoder.decode([Record].self, from: data)
+                    Debugger.log("成功解析现有记录数组，共 \(records.count) 条")
+                }
             } else {
                 Debugger.log("文件不存在，将创建新文件")
             }
             
-            // 追加新记录（jsonString已包含;分隔符，再添加换行符便于阅读）
-            content += jsonString + "\n"
-            Debugger.log("准备写入，总字节数: \(content.count)")
+            // 追加新记录到数组
+            records.append(record)
+            Debugger.log("追加新记录后，共 \(records.count) 条记录")
+            
+            // 编码为 JSON 数组
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let jsonData = try encoder.encode(records)
+            
+            guard let jsonString = String(data: jsonData, encoding: .utf8) else {
+                Debugger.error("无法将JSON数据转换为字符串")
+                return .failure(.encodingFailed)
+            }
+            
+            Debugger.log("准备写入JSON数组，总字节数: \(jsonString.count)")
             
             // 检查文件属性（仅用于调试）
             if fileManager.fileExists(atPath: fileURL.path) {
@@ -266,9 +292,9 @@ class RecordFileWriter {
             }
             
             // 写入文件
-            Debugger.log("开始写入文件...")
-            try content.write(to: fileURL, atomically: true, encoding: .utf8)
-            Debugger.success("文件写入成功！")
+            Debugger.log("开始写入JSON数组...")
+            try jsonString.write(to: fileURL, atomically: true, encoding: .utf8)
+            Debugger.success("JSON数组写入成功！")
             
             // 验证写入
             let verifyContent = try String(contentsOf: fileURL, encoding: .utf8)
