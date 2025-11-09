@@ -145,7 +145,6 @@ class EventListDrawView: UIView {
     }
     
     private var panGestureRecognizer: UIPanGestureRecognizer!
-    private var tapGestureRecognizer: UITapGestureRecognizer!
     
     /// 状态：是否正在操作圆圈
     private var isCircleTouching: Bool = false
@@ -161,18 +160,14 @@ class EventListDrawView: UIView {
     }
     
     private func setupGestures() {
-        // 添加点击手势识别（用于检测圆圈点击）
-        tapGestureRecognizer = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
-        addGestureRecognizer(tapGestureRecognizer)
-        
-        // 添加拖动手势识别
+        // 添加拖动手势识别（主要手势，处理拖动和圆圈检测）
         panGestureRecognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         addGestureRecognizer(panGestureRecognizer)
         
-        // 设置手势优先级：点击手势失败后才触发拖动手势
-        panGestureRecognizer.require(toFail: tapGestureRecognizer)
+        // 注意：移除了 Tap Gesture 和手势优先级设置，以实现跟手的拖动
+        // 圆圈点击检测现在完全由 handlePan 在 .began 状态处理
         
-        Debugger.log("📱 手势识别器已添加（点击 + 拖动）")
+        Debugger.log("📱 手势识别器已添加（拖动）")
     }
     
     /// 检测点击位置是否在某个绿色圆圈上
@@ -216,26 +211,17 @@ class EventListDrawView: UIView {
         return nil
     }
     
-    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
-        let tapLocation = gesture.location(in: self)
-        
-        if let tappedIndex = checkCircleTap(at: tapLocation) {
-            // 点击到圆圈
-            let record = records[tappedIndex]
-            Debugger.success("🎯 [圆圈点击] 索引: #\(tappedIndex)")
-            Debugger.log("🎯    → 记录类型: \(record.type.rawValue)")
-            Debugger.log("🎯    → 记录内容: \(record.detail.prefix(30))...")
-            Debugger.log("🎯    → 点击位置: (\(String(format: "%.1f", tapLocation.x)), \(String(format: "%.1f", tapLocation.y)))")
-            // 注意：点击圆圈不会触发滚动，因为这是 tap gesture
-        }
-    }
-    
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
         // 在手势开始时，检测是否点击了圆圈
         if gesture.state == .began {
             let touchLocation = gesture.location(in: self)
-            if let _ = checkCircleTap(at: touchLocation) {
+            if let tappedIndex = checkCircleTap(at: touchLocation) {
                 isCircleTouching = true
+                let record = records[tappedIndex]
+                Debugger.success("🎯 [圆圈触摸开始] 索引: #\(tappedIndex)")
+                Debugger.log("🎯    → 记录类型: \(record.type.rawValue)")
+                Debugger.log("🎯    → 记录内容: \(record.detail.prefix(30))...")
+                Debugger.log("🎯    → 触摸位置: (\(String(format: "%.1f", touchLocation.x)), \(String(format: "%.1f", touchLocation.y)))")
                 Debugger.log("📱 [圆圈触摸开始] 状态: 正在操作圆圈，列表滚动已禁用")
             } else {
                 isCircleTouching = false
