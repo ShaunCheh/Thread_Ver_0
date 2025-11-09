@@ -144,31 +144,11 @@ class EventListDrawView: UIView {
         }
     }
     
-    private var panGestureRecognizer: UIPanGestureRecognizer!
-    
     /// 状态：是否正在操作圆圈
     private var isCircleTouching: Bool = false
     
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        setupGestures()
-    }
-    
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        setupGestures()
-    }
-    
-    private func setupGestures() {
-        // 添加拖动手势识别（主要手势，处理拖动和圆圈检测）
-        panGestureRecognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
-        addGestureRecognizer(panGestureRecognizer)
-        
-        // 注意：移除了 Tap Gesture 和手势优先级设置，以实现跟手的拖动
-        // 圆圈点击检测现在完全由 handlePan 在 .began 状态处理
-        
-        Debugger.log("📱 手势识别器已添加（拖动）")
-    }
+    /// 上一次触摸的Y坐标（用于计算滚动距离）
+    private var lastTouchY: CGFloat?
     
     /// 检测点击位置是否在某个绿色圆圈上
     private func checkCircleTap(at point: CGPoint) -> Int? {
@@ -177,7 +157,7 @@ class EventListDrawView: UIView {
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
         
         var yOffset: CGFloat = 12 - contentOffset
-        let circleRadius: CGFloat = 6
+        let circleRadius: CGFloat = 12  // 与绘制时的半径保持一致
         
         for (index, _) in records.reversed().enumerated() {
             let itemRect = CGRect(
@@ -196,7 +176,6 @@ class EventListDrawView: UIView {
             if distance <= circleRadius {
                 // 计算原始索引
                 let originalIndex = records.count - 1 - index
-                print("🎯 点击到圆圈，索引: #\(originalIndex)")
                 return originalIndex
             }
             
@@ -211,61 +190,58 @@ class EventListDrawView: UIView {
         return nil
     }
     
-    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
-        // 在手势开始时，检测是否点击了圆圈
-        if gesture.state == .began {
-            let touchLocation = gesture.location(in: self)
-            if let tappedIndex = checkCircleTap(at: touchLocation) {
-                isCircleTouching = true
-                let record = records[tappedIndex]
-                Debugger.success("🎯 [圆圈触摸开始] 索引: #\(tappedIndex)")
-                Debugger.log("🎯    → 记录类型: \(record.type.rawValue)")
-                Debugger.log("🎯    → 记录内容: \(record.detail.prefix(30))...")
-                Debugger.log("🎯    → 触摸位置: (\(String(format: "%.1f", touchLocation.x)), \(String(format: "%.1f", touchLocation.y)))")
-                Debugger.log("📱 [圆圈触摸开始] 状态: 正在操作圆圈，列表滚动已禁用")
-            } else {
-                isCircleTouching = false
-            }
+    // MARK: - 触摸事件处理
+    
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = touches.first else { return }
+        let touchLocation = touch.location(in: self)
+        
+        // 保存触摸位置
+        lastTouchY = touchLocation.y
+        
+        // 检测是否点击了圆圈
+        if let tappedIndex = checkCircleTap(at: touchLocation) {
+            isCircleTouching = true
+            let record = records[tappedIndex]
+            Debugger.success("🎯 [圆圈触摸开始] 索引: #\(tappedIndex)")
+            Debugger.log("🎯    → 记录类型: \(record.type.rawValue)")
+            Debugger.log("🎯    → 记录内容: \(record.detail.prefix(30))...")
+            Debugger.log("🎯    → 触摸位置: (\(String(format: "%.1f", touchLocation.x)), \(String(format: "%.1f", touchLocation.y)))")
+            Debugger.log("📱 [圆圈触摸开始] 状态: 正在操作圆圈，列表滚动已禁用")
+        } else {
+            isCircleTouching = false
         }
+    }
+    
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = touches.first else { return }
+        let touchLocation = touch.location(in: self)
         
         // 如果正在操作圆圈，阻止滚动
         if isCircleTouching {
-            // 在手势结束或取消时，重置状态
-            if gesture.state == .ended || gesture.state == .cancelled {
-                isCircleTouching = false
-                Debugger.log("📱 [圆圈触摸结束] 状态已重置，列表滚动已启用")
-            } else {
-                Debugger.log("📱 [正在操作圆圈] 列表滚动被阻止")
-            }
-            gesture.setTranslation(.zero, in: self)
+            Debugger.log("📱 [正在操作圆圈] 列表滚动被阻止")
             return
         }
         
-        let translation = gesture.translation(in: self)
+        // 计算Y坐标的变化量
+        guard let lastY = lastTouchY else { return }
+        let deltaY = touchLocation.y - lastY
         
-        // 如果是静止状态（translation.y=0），不输出任何日志
-        if translation.y == 0 {
-            gesture.setTranslation(.zero, in: self)
+        // 如果变化量为0，不处理
+        if deltaY == 0 {
             return
         }
-        
-        // 记录手势状态
-        let gestureState = gesture.state == .began ? "began" : (gesture.state == .changed ? "changed" : (gesture.state == .ended ? "ended" : "other"))
         
         // 记录原始输入
-        let inputDirection = translation.y < 0 ? "向上↑" : (translation.y > 0 ? "向下↓" : "静止")
-        Debugger.log("📱 [触摸手势] 输入: \(inputDirection), translation.y=\(translation.y), state=\(gestureState)")
+        let inputDirection = deltaY > 0 ? "向下↓" : "向上↑"
+        Debugger.log("📱 [触摸移动] 输入: \(inputDirection), deltaY=\(String(format: "%.1f", deltaY))")
         
-        // 更新 contentOffset（注意：向上滑动时 translation.y 为负，contentOffset 应增加）
-        // 应用滚动倍数
+        // 更新 contentOffset
+        // 注意：手指向下移动（deltaY>0）时，列表应该向下移动，contentOffset 应该减少
+        // 手指向上移动（deltaY<0）时，列表应该向上移动，contentOffset 应该增加
         let oldOffset = contentOffset
-        contentOffset -= translation.y * scrollMultiplier
+        contentOffset -= deltaY * scrollMultiplier
         let newOffset = contentOffset
-        
-        // 输出倍数效果
-        // if scrollMultiplier != 1.0 {
-        //     Debugger.log("📱   → 倍数效果: 输入\(String(format: "%.1f", translation.y))px × \(scrollMultiplier) = 滚动\(String(format: "%.1f", translation.y * scrollMultiplier))px")
-        // }
         
         // 分析列表移动方向
         if newOffset != oldOffset {
@@ -309,8 +285,28 @@ class EventListDrawView: UIView {
             }
         }
         
-        // 重置 translation，确保下次获取的是增量
-        gesture.setTranslation(.zero, in: self)
+        // 更新上一次的Y坐标
+        lastTouchY = touchLocation.y
+    }
+    
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        // 重置状态
+        lastTouchY = nil
+        
+        if isCircleTouching {
+            isCircleTouching = false
+            Debugger.log("📱 [圆圈触摸结束] 状态已重置，列表滚动已启用")
+        }
+    }
+    
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        // 重置状态（与 touchesEnded 相同）
+        lastTouchY = nil
+        
+        if isCircleTouching {
+            isCircleTouching = false
+            Debugger.log("📱 [圆圈触摸取消] 状态已重置，列表滚动已启用")
+        }
     }
     
     /// 更新视图的内容大小（intrinsicContentSize）
