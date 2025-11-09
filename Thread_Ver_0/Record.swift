@@ -68,6 +68,118 @@ struct Record: Codable {
 class RecordFileWriter {
     
     /// 将记录追加到指定文件
+    /// 同时追加记录到原文件和文件夹中的 defaultStore1.txt
+    static func appendRecordToMultipleLocations(_ record: Record, to filePath: String) -> Result<Void, RecordError> {
+        Debugger.log("💾 === 开始双写记录 ===")
+        
+        // 1. 写入原文件
+        Debugger.log("💾 [1/2] 写入原文件...")
+        let originalResult = appendRecord(record, to: filePath)
+        if case .failure(let error) = originalResult {
+            Debugger.error("💾 原文件写入失败: \(error.localizedDescription)")
+            // 继续尝试写入 defaultStore1.txt
+        } else {
+            Debugger.success("💾 ✅ 原文件写入成功")
+        }
+        
+        // 2. 写入文件夹中的 defaultStore1.txt
+        Debugger.log("💾 [2/2] 写入 defaultStore1.txt...")
+        let folderResult = appendRecordToFolderStore(record)
+        if case .failure(let error) = folderResult {
+            Debugger.error("💾 defaultStore1.txt 写入失败: \(error.localizedDescription)")
+        } else {
+            Debugger.success("💾 ✅ defaultStore1.txt 写入成功")
+        }
+        
+        // 如果两个都失败，返回失败
+        if case .failure(let originalError) = originalResult,
+           case .failure(_) = folderResult {
+            Debugger.error("💾 === 双写失败：两个位置都写入失败 ===")
+            return .failure(originalError)
+        }
+        
+        Debugger.success("💾 === 双写完成 ===")
+        return .success(())
+    }
+    
+    /// 追加记录到文件夹中的 defaultStore1.txt
+    private static func appendRecordToFolderStore(_ record: Record) -> Result<Void, RecordError> {
+        guard let folderPath = Config.shared.selectedFolderPath else {
+            Debugger.error("📁 未选择文件夹，跳过写入 defaultStore1.txt")
+            return .failure(.writeFailed(NSError(domain: "RecordFileWriter", code: -10, userInfo: [NSLocalizedDescriptionKey: "未选择文件夹"])))
+        }
+        
+        Debugger.log("📁 文件夹路径: \(folderPath)")
+        
+        guard let jsonString = record.toJSONString() else {
+            Debugger.error("📁 无法将记录转换为JSON字符串")
+            return .failure(.encodingFailed)
+        }
+        
+        // 获取文件夹 URL
+        guard let folderURL = Config.shared.getAccessibleFolderURL() else {
+            Debugger.error("📁 无法获取文件夹URL")
+            return .failure(.writeFailed(NSError(domain: "RecordFileWriter", code: -11, userInfo: [NSLocalizedDescriptionKey: "无法获取文件夹访问权限"])))
+        }
+        
+        Debugger.log("📁 文件夹URL: \(folderURL.path)")
+        
+        // 开始访问安全作用域资源
+        let didStartAccessing = folderURL.startAccessingSecurityScopedResource()
+        #if os(iOS)
+        Debugger.log("📁 iOS: 文件夹安全作用域资源访问: \(didStartAccessing)")
+        #else
+        Debugger.log("📁 macOS: 文件夹安全作用域资源访问: \(didStartAccessing)")
+        #endif
+        
+        defer {
+            if didStartAccessing {
+                folderURL.stopAccessingSecurityScopedResource()
+                #if os(iOS)
+                Debugger.log("📁 iOS: 停止文件夹安全作用域资源访问")
+                #else
+                Debugger.log("📁 macOS: 停止文件夹安全作用域资源访问")
+                #endif
+            }
+        }
+        
+        // 构建 defaultStore1.txt 的完整路径
+        let fileURL = folderURL.appendingPathComponent("defaultStore1.txt")
+        Debugger.log("📁 目标文件路径: \(fileURL.path)")
+        
+        let fileManager = Foundation.FileManager.default
+        
+        do {
+            // 读取现有内容（如果文件存在）
+            var content = ""
+            if fileManager.fileExists(atPath: fileURL.path) {
+                Debugger.log("📁 文件已存在，读取现有内容")
+                content = try String(contentsOf: fileURL, encoding: .utf8)
+                Debugger.log("📁 现有内容字节数: \(content.count)")
+            } else {
+                Debugger.log("📁 文件不存在，将创建新文件")
+            }
+            
+            // 追加新记录
+            content += jsonString + "\n"
+            Debugger.log("📁 准备写入，总字节数: \(content.count)")
+            
+            // 写入文件
+            try content.write(to: fileURL, atomically: true, encoding: .utf8)
+            Debugger.success("📁 defaultStore1.txt 写入成功！")
+            
+            // 验证写入
+            let verifyContent = try String(contentsOf: fileURL, encoding: .utf8)
+            Debugger.log("📁 验证写入后的文件字节数: \(verifyContent.count)")
+            
+            return .success(())
+        } catch {
+            Debugger.error("📁 写入 defaultStore1.txt 失败: \(error.localizedDescription)")
+            Debugger.error("📁 错误详情: \(error)")
+            return .failure(.writeFailed(error))
+        }
+    }
+    
     static func appendRecord(_ record: Record, to filePath: String) -> Result<Void, RecordError> {
         Debugger.log("开始追加记录到文件")
         Debugger.log("文件路径: \(filePath)")

@@ -106,11 +106,11 @@ struct RecordList: View {
             // 检查文件夹中的 defaultStore1.txt
             checkFolderFile()
             
-            if let filePath = config.selectedFilePath {
-                Debugger.log("📋 检测到已选择文件: \(filePath)")
+            if let folderPath = config.selectedFolderPath {
+                Debugger.log("📋 检测到已选择文件夹: \(folderPath)")
                 loadRecords()
             } else {
-                Debugger.log("📋 未选择文件，不加载记录")
+                Debugger.log("📋 未选择文件夹，不加载记录")
             }
         }
     }
@@ -206,55 +206,63 @@ struct RecordList: View {
         Debugger.log("📁 === 检查完成 ===")
     }
     
-    /// 从文件加载记录
+    /// 从文件夹中的 defaultStore1.txt 加载记录
     private func loadRecords() {
         Debugger.log("📋 === 开始加载记录列表 ===")
         
-        guard let filePath = config.selectedFilePath else {
-            Debugger.error("📋 未选择文件")
-            errorMessage = "未选择文件"
+        guard let folderPath = config.selectedFolderPath else {
+            Debugger.error("📋 未选择文件夹")
+            errorMessage = "未选择文件夹"
             return
         }
         
-        Debugger.log("📋 文件路径: \(filePath)")
+        Debugger.log("📋 文件夹路径: \(folderPath)")
         
         isLoading = true
         errorMessage = nil
         
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                // iOS: 使用bookmark获取URL
-                #if os(iOS)
-                Debugger.log("📋 iOS: 尝试从bookmark获取URL")
-                guard let fileURL = Config.shared.getAccessibleFileURL() else {
-                    Debugger.error("📋 无法从bookmark获取文件URL")
+                // 获取文件夹 URL
+                guard let folderURL = Config.shared.getAccessibleFolderURL() else {
+                    Debugger.error("📋 无法获取文件夹URL")
                     DispatchQueue.main.async {
-                        self.errorMessage = "无法获取文件访问权限"
+                        self.errorMessage = "无法获取文件夹访问权限"
                         self.isLoading = false
                     }
                     return
                 }
                 
-                Debugger.log("📋 iOS: 文件URL: \(fileURL.path)")
+                Debugger.log("📋 文件夹URL: \(folderURL.path)")
                 
-                let didStartAccessing = fileURL.startAccessingSecurityScopedResource()
-                Debugger.log("📋 iOS: 安全作用域资源访问: \(didStartAccessing)")
+                // 开始访问安全作用域资源
+                let didStartAccessing = folderURL.startAccessingSecurityScopedResource()
+                #if os(iOS)
+                Debugger.log("📋 iOS: 文件夹安全作用域资源访问: \(didStartAccessing)")
+                #else
+                Debugger.log("📋 macOS: 文件夹安全作用域资源访问: \(didStartAccessing)")
+                #endif
+                
                 defer {
                     if didStartAccessing {
-                        fileURL.stopAccessingSecurityScopedResource()
-                        Debugger.log("📋 iOS: 停止安全作用域资源访问")
+                        folderURL.stopAccessingSecurityScopedResource()
+                        #if os(iOS)
+                        Debugger.log("📋 iOS: 停止文件夹安全作用域资源访问")
+                        #else
+                        Debugger.log("📋 macOS: 停止文件夹安全作用域资源访问")
+                        #endif
                     }
                 }
-                #else
-                let fileURL = URL(fileURLWithPath: filePath)
-                Debugger.log("📋 macOS: 文件URL: \(fileURL.path)")
-                #endif
+                
+                // 构建 defaultStore1.txt 的完整路径
+                let fileURL = folderURL.appendingPathComponent("defaultStore1.txt")
+                Debugger.log("📋 目标文件路径: \(fileURL.path)")
                 
                 // 检查文件是否存在
                 let fileManager = Foundation.FileManager.default
                 if !fileManager.fileExists(atPath: fileURL.path) {
                     Debugger.error("📋 文件不存在: \(fileURL.path)")
-                    throw NSError(domain: "RecordList", code: -1, userInfo: [NSLocalizedDescriptionKey: "文件不存在"])
+                    throw NSError(domain: "RecordList", code: -1, userInfo: [NSLocalizedDescriptionKey: "文件不存在: defaultStore1.txt"])
                 }
                 
                 Debugger.log("📋 文件存在，开始读取")

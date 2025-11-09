@@ -178,9 +178,9 @@ struct RecordFormView: View {
         let record = Record(type: selectedType, detail: trimmedDetail)
         Debugger.success("记录创建成功，UUID: \(record.uuid)")
         
-        // 写入文件
-        Debugger.log("调用RecordFileWriter.appendRecord...")
-        let result = RecordFileWriter.appendRecord(record, to: filePath)
+        // 写入文件（双写：原文件 + defaultStore1.txt）
+        Debugger.log("调用RecordFileWriter.appendRecordToMultipleLocations...")
+        let result = RecordFileWriter.appendRecordToMultipleLocations(record, to: filePath)
         let testDefaultResult = RecordFileWriter.testiOSDefaultWrite(record)
         switch testDefaultResult {
         case .success:
