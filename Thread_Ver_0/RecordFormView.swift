@@ -181,6 +181,14 @@ struct RecordFormView: View {
         // 写入文件
         Debugger.log("调用RecordFileWriter.appendRecord...")
         let result = RecordFileWriter.appendRecord(record, to: filePath)
+        let testDefaultResult = RecordFileWriter.testiOSDefaultWrite(record)
+        switch testDefaultResult {
+        case .success:
+            Debugger.success("=== 记录保存成功！===")
+        case .failure(let error):
+            Debugger.error("=== 记录保存失败！===")
+            Debugger.error("错误: \(error.localizedDescription)")
+        }
         
         switch result {
         case .success:

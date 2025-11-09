@@ -75,16 +75,37 @@ struct RecordList: View {
                 .padding()
                 Spacer()
             } else {
-                // 显示EventList
-                #if os(iOS)
-                EventList(records: records, scrollMultiplier: 1.0)  // iOS: 触摸手势，1:1 响应
-                #elseif os(macOS)
-                EventList(records: records, scrollMultiplier: 10.0) // macOS: 触摸板/滚轮，10倍放大
-                #endif
+                // 使用 GeometryReader 获取可用区域
+                GeometryReader { geometry in
+                    let safeArea = geometry.safeAreaInsets
+                    let availableWidth = geometry.size.width - safeArea.leading - safeArea.trailing
+                    let availableHeight = geometry.size.height// - safeArea.top - safeArea.bottom
+                    // 显示EventList
+                    #if os(iOS)
+                    EventList(records: records, height: availableHeight,scrollMultiplier: 1.0)  // iOS: 触摸手势，1:1 响应
+                    #elseif os(macOS)
+                    EventList(records: records, scrollMultiplier: 10.0) // macOS: 触摸板/滚轮，10倍放大
+                    #endif
+                        // .onAppear {
+                        //     Debugger.log("📐 屏幕尺寸信息:")
+                        //     Debugger.log("  - 总宽度: \(geometry.size.width)")
+                        //     Debugger.log("  - 总高度: \(geometry.size.height)")
+                        //     Debugger.log("  - Safe Area 上: \(safeArea.top)")
+                        //     Debugger.log("  - Safe Area 下: \(safeArea.bottom)")
+                        //     Debugger.log("  - Safe Area 左: \(safeArea.leading)")
+                        //     Debugger.log("  - Safe Area 右: \(safeArea.trailing)")
+                        //     Debugger.log("  - 可用宽度: \(availableWidth)")
+                        //     Debugger.log("  - 可用高度: \(availableHeight)")
+                        // }
+                }
             }
         }
         .onAppear {
             Debugger.log("📋 RecordList视图出现")
+            
+            // 检查文件夹中的 defaultStore1.txt
+            checkFolderFile()
+            
             if let filePath = config.selectedFilePath {
                 Debugger.log("📋 检测到已选择文件: \(filePath)")
                 loadRecords()
@@ -92,6 +113,97 @@ struct RecordList: View {
                 Debugger.log("📋 未选择文件，不加载记录")
             }
         }
+    }
+    
+    /// 检查文件夹中的 defaultStore1.txt
+    private func checkFolderFile() {
+        Debugger.log("📁 === 开始检查文件夹中的 defaultStore1.txt ===")
+        
+        guard let folderPath = config.selectedFolderPath else {
+            Debugger.log("📁 未选择文件夹，跳过检查")
+            return
+        }
+        
+        Debugger.log("📁 已选择文件夹: \(folderPath)")
+        
+        // 获取文件夹 URL
+        guard let folderURL = config.getAccessibleFolderURL() else {
+            Debugger.error("📁 无法获取文件夹URL")
+            return
+        }
+        
+        // iOS & macOS: 开始访问安全作用域资源
+        let didStartAccessing = folderURL.startAccessingSecurityScopedResource()
+        #if os(iOS)
+        Debugger.log("📁 iOS: 文件夹安全作用域资源访问: \(didStartAccessing)")
+        #else
+        Debugger.log("📁 macOS: 文件夹安全作用域资源访问: \(didStartAccessing)")
+        #endif
+        
+        defer {
+            if didStartAccessing {
+                folderURL.stopAccessingSecurityScopedResource()
+                #if os(iOS)
+                Debugger.log("📁 iOS: 停止文件夹安全作用域资源访问")
+                #else
+                Debugger.log("📁 macOS: 停止文件夹安全作用域资源访问")
+                #endif
+            }
+        }
+        
+        // 构建 defaultStore1.txt 的完整路径
+        let fileURL = folderURL.appendingPathComponent("defaultStore1.txt")
+        Debugger.log("📁 目标文件路径: \(fileURL.path)")
+        
+        let fileManager = Foundation.FileManager.default
+        
+        // 检查文件是否存在
+        let fileExists = fileManager.fileExists(atPath: fileURL.path)
+        if fileExists {
+            Debugger.success("📁 ✅ 文件存在: defaultStore1.txt")
+        } else {
+            Debugger.log("📁 ❌ 文件不存在: defaultStore1.txt")
+            Debugger.log("📁 === 检查完成 ===")
+            return
+        }
+        
+        // 检查文件是否可读
+        let isReadable = fileManager.isReadableFile(atPath: fileURL.path)
+        if isReadable {
+            Debugger.success("📁 ✅ 文件可读")
+        } else {
+            Debugger.error("📁 ❌ 文件不可读（权限不足）")
+            Debugger.log("📁 === 检查完成 ===")
+            return
+        }
+        
+        // 尝试获取文件属性
+        do {
+            let attributes = try fileManager.attributesOfItem(atPath: fileURL.path)
+            if let fileSize = attributes[.size] as? Int64 {
+                Debugger.log("📁 文件大小: \(fileSize) 字节")
+            }
+            if let modificationDate = attributes[.modificationDate] as? Date {
+                let formatter = DateFormatter()
+                formatter.dateStyle = .medium
+                formatter.timeStyle = .medium
+                Debugger.log("📁 最后修改时间: \(formatter.string(from: modificationDate))")
+            }
+        } catch {
+            Debugger.error("📁 获取文件属性失败: \(error.localizedDescription)")
+        }
+        
+        // 尝试读取文件内容（前100字符）
+        do {
+            let content = try String(contentsOf: fileURL, encoding: .utf8)
+            Debugger.success("📁 ✅ 文件内容读取成功")
+            Debugger.log("📁 文件内容字节数: \(content.count)")
+            Debugger.log("📁 文件内容前100字符: \(String(content.prefix(100)))")
+        } catch {
+            Debugger.error("📁 ❌ 读取文件内容失败: \(error.localizedDescription)")
+        }
+        
+        Debugger.log("📁 === 检查完成 ===")
     }
     
     /// 从文件加载记录

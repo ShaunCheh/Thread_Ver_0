@@ -169,6 +169,194 @@ class RecordFileWriter {
             return .failure(.writeFailed(error))
         }
     }
+
+    /// 列出所有可能的存储位置（调试用）
+    static func listAllStorageLocations() {
+        #if os(iOS)
+        let fileManager = FileManager.default
+        
+        Debugger.log("=== 所有存储位置对比 ===")
+        
+        // 位置 1：iCloud Container（当前使用 - 用户不可见）
+        if let iCloudURL = fileManager.url(forUbiquityContainerIdentifier: nil) {
+            let iCloudFile = iCloudURL.appendingPathComponent("Documents/defaultThread.txt")
+            let exists = fileManager.fileExists(atPath: iCloudFile.path)
+            Debugger.log("📦 iCloud Container（隐藏位置）:")
+            Debugger.log("   路径: \(iCloudFile.path)")
+            Debugger.log("   文件存在: \(exists ? "✅ 是" : "❌ 否")")
+            if exists {
+                if let size = try? fileManager.attributesOfItem(atPath: iCloudFile.path)[.size] as? Int {
+                    Debugger.log("   文件大小: \(size) 字节")
+                }
+            }
+        } else {
+            Debugger.log("❌ 无法访问 iCloud Container")
+        }
+        
+        // 位置 2：本地 Documents（"我的 iPhone" - 需要 File Sharing）
+        let localDocs = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first!
+        let localFile = localDocs.appendingPathComponent("defaultThread.txt")
+        let localExists = fileManager.fileExists(atPath: localFile.path)
+        Debugger.log("📱 本地 Documents（'我的 iPhone'）:")
+        Debugger.log("   路径: \(localFile.path)")
+        Debugger.log("   文件存在: \(localExists ? "✅ 是" : "❌ 否")")
+        if localExists {
+            if let size = try? fileManager.attributesOfItem(atPath: localFile.path)[.size] as? Int {
+                Debugger.log("   文件大小: \(size) 字节")
+            }
+        }
+        Debugger.log("   用户可见: \(localExists ? "需要启用 File Sharing" : "需要写入文件 + 启用 File Sharing")")
+        
+        Debugger.log("======================")
+        #endif
+    }
+    
+    static func testiOSDefaultWrite(_ record: Record) -> Result<Void, RecordError> {
+        #if os(iOS)
+        Debugger.log("开始测试iOS默认路径写入")
+        
+        // 先显示所有存储位置
+        listAllStorageLocations()
+        
+        guard let jsonString = record.toJSONString() else {
+            Debugger.error("无法将记录转换为JSON字符串")
+            return .failure(.encodingFailed)
+        }
+        
+        // 使用 iCloud 容器路径（唯一被 iOS 允许的方式）
+        let fileManager = FileManager.default
+        guard let iCloudURL = fileManager.url(forUbiquityContainerIdentifier: nil) else {
+            Debugger.error("无法获取iCloud容器URL")
+            return .failure(.writeFailed(NSError(domain: "RecordFileWriter", code: -2, userInfo: [NSLocalizedDescriptionKey: "无法获取iCloud容器URL"])))
+        }
+        
+        // 使用 Documents 文件夹（iCloud Container 内部）
+        let fileURL = iCloudURL.appendingPathComponent("Documents/defaultThread.txt")
+        let didStartAccessing = fileURL.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccessing {
+                fileURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
+
+        do {
+            let directory = fileURL.deletingLastPathComponent()
+            Debugger.log("目录路径: \(directory.path)")
+            var isDirectory: ObjCBool = false
+            let directoryExists = fileManager.fileExists(atPath: directory.path, isDirectory: &isDirectory)
+            if !directoryExists {
+                try fileManager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: nil)
+                Debugger.success("目录创建成功")
+            } else if !isDirectory.boolValue {
+                Debugger.error("路径存在但不是目录")
+                return .failure(.writeFailed(NSError(domain: "RecordFileWriter", code: -1, userInfo: [NSLocalizedDescriptionKey: "路径不是有效的目录"])))
+            } else {
+                Debugger.log("目录已存在")
+            }
+
+            var content = ""
+            if fileManager.fileExists(atPath: fileURL.path) {
+                Debugger.log("文件已存在，读取现有内容")
+                content = try String(contentsOf: fileURL, encoding: .utf8)
+                Debugger.log("现有内容字节数: \(content.count)")
+            } else {
+                Debugger.log("文件不存在，将创建新文件")
+            }
+            content += jsonString + "\n"
+            Debugger.log("准备写入，总字节数: \(content.count)")
+            try content.write(to: fileURL, atomically: true, encoding: .utf8)
+            Debugger.success("文件写入成功！")
+            let verifyContent = try String(contentsOf: fileURL, encoding: .utf8)
+            Debugger.log("验证写入后的文件字节数: \(verifyContent.count)")
+            return .success(())
+        } catch {
+            Debugger.error("写入文件失败: \(error.localizedDescription)")
+            Debugger.error("错误详情: \(error)")
+            return .failure(.writeFailed(error))
+        }
+
+        // return appendRecord(record, to: testiOSDefaultPath)
+        #else
+        return .failure(.writeFailed(NSError(domain: "RecordFileWriter", code: -4, userInfo: [NSLocalizedDescriptionKey: "只能在iOS上测试"])))
+        #endif
+    }
+
+    static func testiOSiCloudWriteToNonRootFolder(_ record: Record) -> Result<Void, RecordError> {
+        #if os(iOS)
+        Debugger.log("开始测试iOS iCloud写入到非根文件夹")
+        let fileManager = FileManager.default
+        guard let iCloudURL = fileManager.url(forUbiquityContainerIdentifier: nil) else {
+            Debugger.error("无法获取iCloud容器URL")
+            return .failure(.writeFailed(NSError(domain: "RecordFileWriter", code: -2, userInfo: [NSLocalizedDescriptionKey: "无法获取iCloud容器URL"])))
+        }
+        let fileURL = iCloudURL.appendingPathComponent("Documents/Thread_Ver_0/defaultThread.txt")
+        Debugger.log("目标路径: \(fileURL.path)")
+        // TODO: 实现实际的写入逻辑
+        return .success(())
+        #else
+        return .failure(.writeFailed(NSError(domain: "RecordFileWriter", code: -4, userInfo: [NSLocalizedDescriptionKey: "只能在iOS上测试"])))
+        #endif
+    }
+    
+    /// 写入到本地 Documents（"我的 iPhone" 可见，需要启用 File Sharing）
+    static func writeToLocalDocuments(_ record: Record) -> Result<Void, RecordError> {
+        #if os(iOS)
+        Debugger.log("开始写入到本地 Documents（'我的 iPhone'）")
+        
+        guard let jsonString = record.toJSONString() else {
+            Debugger.error("无法将记录转换为JSON字符串")
+            return .failure(.encodingFailed)
+        }
+        
+        let fileManager = FileManager.default
+        
+        // 获取本地 Documents 目录
+        guard let localDocs = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            Debugger.error("无法获取本地 Documents 目录")
+            return .failure(.writeFailed(NSError(domain: "RecordFileWriter", code: -6, userInfo: [NSLocalizedDescriptionKey: "无法获取本地 Documents 目录"])))
+        }
+        
+        let fileURL = localDocs.appendingPathComponent("defaultThread.txt")
+        
+        Debugger.log("目标路径: \(fileURL.path)")
+        Debugger.log("提示: 此文件需要在 Info.plist 中启用 UIFileSharingEnabled 才能在'文件'App中可见")
+        
+        do {
+            // 读取现有内容（如果文件存在）
+            var content = ""
+            if fileManager.fileExists(atPath: fileURL.path) {
+                Debugger.log("文件已存在，读取现有内容")
+                content = try String(contentsOf: fileURL, encoding: .utf8)
+                Debugger.log("现有内容字节数: \(content.count)")
+            } else {
+                Debugger.log("文件不存在，将创建新文件")
+            }
+            
+            // 追加新记录
+            content += jsonString + "\n"
+            Debugger.log("准备写入，总字节数: \(content.count)")
+            
+            // 写入文件
+            try content.write(to: fileURL, atomically: true, encoding: .utf8)
+            Debugger.success("✅ 文件写入成功！")
+            Debugger.success("✅ 文件位置: \(fileURL.path)")
+            Debugger.success("✅ 在'文件'App中查看: 浏览 → 我的 iPhone → Thread_Ver_0")
+            
+            // 验证写入
+            let verifyContent = try String(contentsOf: fileURL, encoding: .utf8)
+            Debugger.log("验证写入后的文件字节数: \(verifyContent.count)")
+            
+            return .success(())
+        } catch {
+            Debugger.error("写入文件失败: \(error.localizedDescription)")
+            Debugger.error("错误详情: \(error)")
+            return .failure(.writeFailed(error))
+        }
+        #else
+        return .failure(.writeFailed(NSError(domain: "RecordFileWriter", code: -4, userInfo: [NSLocalizedDescriptionKey: "只能在iOS上使用"])))
+        #endif
+    }
     
     enum RecordError: LocalizedError {
         case encodingFailed

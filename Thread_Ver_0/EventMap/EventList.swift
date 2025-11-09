@@ -39,7 +39,7 @@ struct EventList: View {
     
     var body: some View {
         #if os(iOS)
-        EventListViewiOS(records: records, width: width, height: 400, showBorder: showBorder, scrollMultiplier: scrollMultiplier)
+        EventListViewiOS(records: records, width: width, height: height, showBorder: showBorder, scrollMultiplier: scrollMultiplier)
             .onAppear {
                 Debugger.log("📋 EventList显示(iOS)，记录数: \(records.count)")
                 Debugger.log("📋 宽度: \(width.map { "\($0)" } ?? "自动")")
