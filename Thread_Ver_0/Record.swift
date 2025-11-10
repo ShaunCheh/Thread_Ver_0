@@ -49,6 +49,21 @@ struct Record: Codable {
         self.preceding = preceding
     }
     
+    /// 使用自定义时间创建记录
+    init(type: RecordType, detail: String, customDate: Date, preceding: String? = nil) {
+        self.uuid = UUID().uuidString
+        
+        // 格式化自定义时间为 YYYYMMdd_HHmmss (24小时制)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd_HHmmss"
+        self.time = formatter.string(from: customDate)
+        
+        self.type = type
+        self.detail = detail
+        self.preceding = preceding
+    }
+    
     /// 转换为JSON字符串，末尾添加;分隔符
     func toJSONString() -> String? {
         let encoder = JSONEncoder()

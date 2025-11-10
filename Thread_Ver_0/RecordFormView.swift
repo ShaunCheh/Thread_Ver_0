@@ -12,6 +12,7 @@ struct RecordFormView: View {
     
     @State private var selectedType: Record.RecordType = .cue
     @State private var detailText: String = ""
+    @State private var selectedDate: Date = Date()  // 选中的日期时间
     @State private var showingAlert = false
     @State private var alertMessage = ""
     @State private var alertTitle = ""
@@ -50,6 +51,65 @@ struct RecordFormView: View {
                 }
                 .buttonStyle(.plain)
             }
+            .cornerRadius(8)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.gray.opacity(0.3), lineWidth: 1)
+            )
+            
+            // 日期时间选择器
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("时间:")
+                        .font(.headline)
+                    
+                    Spacer()
+                    
+                    // 获取当前时间按钮
+                    Button(action: {
+                        selectedDate = Date()
+                        Debugger.log("⏰ 已设置为当前时间")
+                    }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock.arrow.circlepath")
+                            Text("当前")
+                        }
+                        .font(.subheadline)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.accentColor.opacity(0.1))
+                        .foregroundColor(.accentColor)
+                        .cornerRadius(6)
+                    }
+                    .buttonStyle(.plain)
+                }
+                
+                // DatePicker（年月日时分秒）
+                DatePicker(
+                    "",
+                    selection: $selectedDate,
+                    displayedComponents: [.date, .hourAndMinute]
+                )
+                .datePickerStyle(.compact)
+                .labelsHidden()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                
+                // 显示格式化后的时间字符串
+                HStack {
+                    Text("格式化: ")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Text(formatDateToRecordTime(selectedDate))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.gray.opacity(0.1))
+                        .cornerRadius(4)
+                }
+            }
+            .padding()
+            .background(Color.gray.opacity(0.05))
             .cornerRadius(8)
             .overlay(
                 RoundedRectangle(cornerRadius: 8)
@@ -143,6 +203,16 @@ struct RecordFormView: View {
         #endif
     }
     
+    // MARK: - Helper Functions
+    
+    /// 格式化日期为 Record 的 time 格式（yyyyMMdd_HHmmss）
+    private func formatDateToRecordTime(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd_HHmmss"
+        return formatter.string(from: date)
+    }
+    
     private func handleConfirm() {
         Debugger.log("=== 开始处理Confirm按钮点击 ===")
         
@@ -172,11 +242,13 @@ struct RecordFormView: View {
         }
         Debugger.success("detail验证通过")
         
-        // 创建记录
+        // 创建记录（使用自定义时间）
         Debugger.log("创建记录...")
         Debugger.log("记录类型: \(selectedType.rawValue)")
-        let record = Record(type: selectedType, detail: trimmedDetail)
+        Debugger.log("记录时间: \(formatDateToRecordTime(selectedDate))")
+        let record = Record(type: selectedType, detail: trimmedDetail, customDate: selectedDate)
         Debugger.success("记录创建成功，UUID: \(record.uuid)")
+        Debugger.success("记录时间: \(record.time)")
         
         // 写入文件（双写：原文件 + defaultStore1.txt）
         Debugger.log("调用RecordFileWriter.appendRecordToMultipleLocations...")
@@ -244,6 +316,7 @@ struct RecordFormView: View {
             Debugger.log("清空表单")
             detailText = ""
             selectedType = .cue
+            selectedDate = Date()  // 重置为当前时间
             
         case .failure(let error):
             Debugger.error("=== 记录保存失败！===")
