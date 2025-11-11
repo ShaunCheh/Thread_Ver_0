@@ -241,6 +241,10 @@ class ScrollResponder: TouchResponder {
 /// iOS平台：自定义绘制视图
 /// 功能：在一个 UIView 中批量绘制所有 EventEntity，支持手动滚动（多点触摸）
 class EventListDrawView: UIView {
+    private struct CircleLineState {
+        let circleIndex: Int
+        var touchPoint: CGPoint
+    }
     var records: [Record] = [] {
         didSet {
             // 更新内容大小
@@ -284,6 +288,9 @@ class EventListDrawView: UIView {
     
     /// Touch 响应者字典：管理每个触摸点的响应者
     private var touchResponders: [UITouch: TouchResponder] = [:]
+
+    /// 圆圈触摸的连线状态
+    private var circleLineStates: [UITouch: CircleLineState] = [:]
 
     /// 检查当前是否存在可滚动的响应者
     private var hasActiveScrollResponder: Bool {
@@ -329,6 +336,42 @@ class EventListDrawView: UIView {
         
         return nil
     }
+
+    /// 创建或更新连线状态
+    private func createLineState(for touch: UITouch, circleIndex: Int, point: CGPoint) {
+        circleLineStates[touch] = CircleLineState(circleIndex: circleIndex, touchPoint: point)
+        setNeedsDisplay()
+    }
+
+    private func updateLineState(for touch: UITouch, point: CGPoint) {
+        guard var state = circleLineStates[touch] else { return }
+        state.touchPoint = point
+        circleLineStates[touch] = state
+        setNeedsDisplay()
+    }
+
+    private func removeLineState(for touch: UITouch) {
+        guard circleLineStates.removeValue(forKey: touch) != nil else { return }
+        setNeedsDisplay()
+    }
+
+    /// 计算圆圈中心位置，用于绘制连线
+    private func circleCenter(for index: Int, in drawingBounds: CGRect) -> CGPoint? {
+        guard index >= 0 && index < records.count else { return nil }
+        let reversedIndex = records.count - 1 - index
+        let baseY = drawingBounds.minY + 12 - contentOffset
+        let yOffset = baseY + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+        let itemRect = CGRect(
+            x: drawingBounds.minX + 12,
+            y: yOffset,
+            width: drawingBounds.width - 24,
+            height: EventEntity.itemHeight
+        )
+        let circleRadius: CGFloat = 12
+        let circleCenterX = itemRect.maxX - circleRadius - 8
+        let circleCenterY = itemRect.midY
+        return CGPoint(x: circleCenterX, y: circleCenterY)
+    }
     
     // MARK: - 触摸事件处理
     
@@ -347,6 +390,7 @@ class EventListDrawView: UIView {
                     initialLocation: touchLocation
                 )
                 touchResponders[touch] = responder
+                createLineState(for: touch, circleIndex: tappedIndex, point: touchLocation)
                 
                 Debugger.success("🎯 [触摸开始-圆圈] Touch ID: \(touch.hashValue)")
                 Debugger.log("🎯    → 分配响应者: CircleResponder")
@@ -401,6 +445,7 @@ class EventListDrawView: UIView {
                 }
             } else {
                 responder.handleMove(touch: touch, in: self)
+                updateLineState(for: touch, point: touch.location(in: self))
             }
         }
     }
@@ -414,6 +459,9 @@ class EventListDrawView: UIView {
             }
             
             responder.handleEnd(touch: touch)
+            if responder is CircleResponder {
+                removeLineState(for: touch)
+            }
             touchResponders.removeValue(forKey: touch)
         }
         
@@ -434,6 +482,9 @@ class EventListDrawView: UIView {
             }
             
             responder.handleCancel(touch: touch)
+            if responder is CircleResponder {
+                removeLineState(for: touch)
+            }
             touchResponders.removeValue(forKey: touch)
         }
         
@@ -571,6 +622,23 @@ class EventListDrawView: UIView {
                 // Debugger.log("📱 EventEntity[\(index)] 已超出可见区域底部，跳过剩余 \(remainingCount) 个")
                 break
             }
+        }
+
+        // 绘制圆圈连线，显示锁定触摸与圆圈的关联
+        if !circleLineStates.isEmpty {
+            context.saveGState()
+            context.setLineWidth(2)
+            context.setLineDash(phase: 0, lengths: [4, 3])
+            context.setStrokeColor(UIColor.systemGreen.withAlphaComponent(0.7).cgColor)
+            for state in circleLineStates.values {
+                guard let circleCenter = circleCenter(for: state.circleIndex, in: drawingBounds) else { continue }
+                context.beginPath()
+                context.move(to: circleCenter)
+                context.addLine(to: state.touchPoint)
+                context.strokePath()
+            }
+            context.setLineDash(phase: 0, lengths: [])
+            context.restoreGState()
         }
         
         // 恢复上下文状态（结束内容裁剪）
