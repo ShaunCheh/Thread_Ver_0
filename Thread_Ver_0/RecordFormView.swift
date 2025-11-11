@@ -19,6 +19,10 @@ struct RecordFormView: View {
     @State private var alertTitle = ""
     @FocusState private var isDetailFocused: Bool
     let refreshTrigger: Int
+    // 是否被用户手动调整过时间（包括调整DatePicker或点击“当前”按钮）
+    @State private var userAdjustedTime: Bool = false
+    // 内部标记：避免程序性修改selectedDate时被判定为用户修改
+    @State private var isProgrammaticDateChange: Bool = false
     
     var body: some View {
         VStack(spacing: 20) {
@@ -69,12 +73,16 @@ struct RecordFormView: View {
                     
                     // 获取当前时间按钮
                     Button(action: {
+                        // 复位：设置为当前时间，并清除“手动调整”状态，使后续切换Tab时可再次自动刷新
+                        isProgrammaticDateChange = true
                         selectedDate = Date()
-                        Debugger.log("⏰ 已设置为当前时间")
+                        DispatchQueue.main.async { isProgrammaticDateChange = false }
+                        userAdjustedTime = false
+                        Debugger.log("⏰ 复位时间为当前，并清除手动调整标记")
                     }) {
                         HStack(spacing: 4) {
                             Image(systemName: "clock.arrow.circlepath")
-                            Text("当前")
+                            Text("复位")
                         }
                         .font(.subheadline)
                         .padding(.horizontal, 12)
@@ -95,6 +103,13 @@ struct RecordFormView: View {
                 .datePickerStyle(.compact)
                 .labelsHidden()
                 .frame(maxWidth: .infinity, alignment: .leading)
+                // 监听日期变更：非程序性变更时，标记为用户手动调整
+                .onChange(of: selectedDate) { _ in
+                    if !isProgrammaticDateChange {
+                        userAdjustedTime = true
+                        Debugger.log("🖐️ 用户通过DatePicker调整了时间")
+                    }
+                }
                 
                 // 显示格式化后的时间字符串
                 HStack {
@@ -188,14 +203,26 @@ struct RecordFormView: View {
         }
         #endif
         .onAppear {
-            // 每次进入该页面时，自动刷新为当前时间
-            selectedDate = Date()
-            Debugger.log("⏱️ 进入记录页，时间已刷新为当前")
+            // 每次进入该页面时：如果用户未手动调整过时间，则自动刷新为当前时间
+            if !userAdjustedTime {
+                isProgrammaticDateChange = true
+                selectedDate = Date()
+                Debugger.log("⏱️ 进入记录页，自动刷新为当前时间（未手动调整过）")
+                DispatchQueue.main.async { isProgrammaticDateChange = false }
+            } else {
+                Debugger.log("⏱️ 进入记录页，检测到用户手动时间，保持不变")
+            }
         }
         .onChange(of: refreshTrigger) { _ in
-            // 每次父视图发出刷新信号（切换到该Tab）时，刷新为当前时间
-            selectedDate = Date()
-            Debugger.log("🔁 切换到记录Tab，时间刷新为当前")
+            // 切换到该Tab：若用户未手动调整，则自动刷新；否则保持用户选择
+            if !userAdjustedTime {
+                isProgrammaticDateChange = true
+                selectedDate = Date()
+                Debugger.log("🔁 切换到记录Tab，自动刷新为当前时间（未手动调整过）")
+                DispatchQueue.main.async { isProgrammaticDateChange = false }
+            } else {
+                Debugger.log("🔁 切换到记录Tab，检测到用户手动时间，保持不变")
+            }
         }
     }
     
@@ -301,7 +328,11 @@ struct RecordFormView: View {
             Debugger.log("清空表单")
             detailText = ""
             selectedType = .cue
-            selectedDate = Date()  // 重置为当前时间
+            // 重置为当前时间（程序性变更），并重置手动标记，便于下次切换可自动刷新
+            isProgrammaticDateChange = true
+            selectedDate = Date()
+            DispatchQueue.main.async { isProgrammaticDateChange = false }
+            userAdjustedTime = false
             
         case .failure(let error):
             Debugger.error("=== 记录保存失败！===")
