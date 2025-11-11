@@ -194,6 +194,9 @@ class ScrollResponder: TouchResponder {
         let oldOffset = scrollView.contentOffset
         scrollView.contentOffset -= deltaY * scrollView.scrollMultiplier
         let newOffset = scrollView.contentOffset
+
+        // 更新锚定状态：决定顶部/底部固定
+        scrollView.updateAnchorPinning(oldOffset: oldOffset, newOffset: newOffset)
         
         // 输出滚动日志
         if newOffset != oldOffset {
@@ -241,6 +244,12 @@ class ScrollResponder: TouchResponder {
 /// iOS平台：自定义绘制视图
 /// 功能：在一个 UIView 中批量绘制所有 EventEntity，支持手动滚动（多点触摸）
 class EventListDrawView: UIView {
+    // MARK: - Anchoring state (iOS)
+    private enum AnchorEdge { case none, top, bottom }
+    private var anchoredIndex: Int? = nil
+    private var anchoredEdge: AnchorEdge = .none
+    private let edgePadding: CGFloat = 12
+
     private struct CircleLineState {
         let circleIndex: Int
         var touchPoint: CGPoint
@@ -358,8 +367,18 @@ class EventListDrawView: UIView {
     /// 计算圆圈中心位置，用于绘制连线
     private func circleCenter(for index: Int, in drawingBounds: CGRect) -> CGPoint? {
         guard index >= 0 && index < records.count else { return nil }
+        // If this index is currently anchored and pinned, return the pinned center
+        if let aIndex = anchoredIndex, aIndex == index, anchoredEdge != .none {
+            let pinnedRect = anchoredPinnedRect(in: drawingBounds)
+            let circleRadius: CGFloat = 12
+            let circleCenterX = pinnedRect.maxX - circleRadius - 8
+            let circleCenterY = pinnedRect.midY
+            return CGPoint(x: circleCenterX, y: circleCenterY)
+        }
+
+        // Default (non-anchored) position following contentOffset
         let reversedIndex = records.count - 1 - index
-        let baseY = drawingBounds.minY + 12 - contentOffset
+        let baseY = drawingBounds.minY + edgePadding - contentOffset
         let yOffset = baseY + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
         let itemRect = CGRect(
             x: drawingBounds.minX + 12,
@@ -391,6 +410,14 @@ class EventListDrawView: UIView {
                 )
                 touchResponders[touch] = responder
                 createLineState(for: touch, circleIndex: tappedIndex, point: touchLocation)
+
+                // 如果目前没有锚定项，则将当前圆圈对应的行设为锚定目标
+                if anchoredIndex == nil {
+                    anchoredIndex = tappedIndex
+                    anchoredEdge = .none
+                    setNeedsDisplay()
+                    Debugger.log("📌 设定锚定行: #\(tappedIndex)")
+                }
                 
                 Debugger.success("🎯 [触摸开始-圆圈] Touch ID: \(touch.hashValue)")
                 Debugger.log("🎯    → 分配响应者: CircleResponder")
@@ -463,6 +490,22 @@ class EventListDrawView: UIView {
                 removeLineState(for: touch)
             }
             touchResponders.removeValue(forKey: touch)
+
+            // 若结束的是当前锚定的圆圈触摸，尝试切换到其他仍然按住的圆圈；若无则清理锚定
+            if let circleResponder = responder as? CircleResponder,
+               let aIndex = anchoredIndex,
+               circleResponder.circleIndex == aIndex {
+                if let another = touchResponders.values.compactMap({ $0 as? CircleResponder }).first {
+                    anchoredIndex = another.circleIndex
+                    anchoredEdge = .none
+                    Debugger.log("📌 切换锚定行: #\(another.circleIndex)")
+                } else {
+                    anchoredIndex = nil
+                    anchoredEdge = .none
+                    Debugger.log("📌 清除锚定行")
+                }
+                setNeedsDisplay()
+            }
         }
         
         // 输出当前活跃的触摸点统计
@@ -486,6 +529,22 @@ class EventListDrawView: UIView {
                 removeLineState(for: touch)
             }
             touchResponders.removeValue(forKey: touch)
+
+            // 若取消的是当前锚定的圆圈触摸，同 touchesEnded 的逻辑
+            if let circleResponder = responder as? CircleResponder,
+               let aIndex = anchoredIndex,
+               circleResponder.circleIndex == aIndex {
+                if let another = touchResponders.values.compactMap({ $0 as? CircleResponder }).first {
+                    anchoredIndex = another.circleIndex
+                    anchoredEdge = .none
+                    Debugger.log("📌 切换锚定行: #\(another.circleIndex)")
+                } else {
+                    anchoredIndex = nil
+                    anchoredEdge = .none
+                    Debugger.log("📌 清除锚定行")
+                }
+                setNeedsDisplay()
+            }
         }
         
         // 输出当前活跃的触摸点统计
@@ -550,6 +609,54 @@ class EventListDrawView: UIView {
         let last = visibleIndices.last
         return (first, last, visibleIndices)
     }
+
+    /// 根据当前 contentOffset 和锚定行的位置，决定是否需要在顶部或底部固定该行
+    fileprivate func updateAnchorPinning(oldOffset: CGFloat, newOffset: CGFloat) {
+        guard let aIndex = anchoredIndex else {
+            anchoredEdge = .none
+            return
+        }
+
+        let drawingHeight = customHeight ?? bounds.height
+        let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
+
+        // 计算该行在最新 offset 下的内容内位置
+        let reversedIndex = records.count - 1 - aIndex
+        let itemMinY = drawingBounds.minY + edgePadding - newOffset + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+        let itemMaxY = itemMinY + EventEntity.itemHeight
+
+        // 到达边缘则固定；在可见区域内部则不固定
+        if itemMinY < drawingBounds.minY + edgePadding { // 将要越过上边缘（含顶部内边距）
+            anchoredEdge = .top
+        } else if itemMaxY > drawingBounds.maxY - edgePadding { // 将要越过下边缘（含底部内边距）
+            anchoredEdge = .bottom
+        } else {
+            anchoredEdge = .none
+        }
+
+        // 触发重绘以反映固定状态变化
+        setNeedsDisplay()
+    }
+
+    /// 计算锚定项被固定时的绘制 rect（顶/底）
+    private func anchoredPinnedRect(in drawingBounds: CGRect) -> CGRect {
+        let pinnedMinY: CGFloat
+        switch anchoredEdge {
+        case .top:
+            pinnedMinY = drawingBounds.minY + edgePadding
+        case .bottom:
+            pinnedMinY = drawingBounds.maxY - edgePadding - EventEntity.itemHeight
+        case .none:
+            // 不应调用；提供一个合理默认值
+            pinnedMinY = drawingBounds.minY + edgePadding
+        }
+        return CGRect(
+            x: drawingBounds.minX + 12,
+            y: pinnedMinY,
+            width: drawingBounds.width - 24,
+            height: EventEntity.itemHeight
+        )
+    }
     
     override var intrinsicContentSize: CGSize {
         // 优先使用自定义尺寸，否则使用计算值
@@ -572,7 +679,7 @@ class EventListDrawView: UIView {
         context.saveGState()
         context.clip(to: drawingBounds)
         
-        var yOffset: CGFloat = 12 - contentOffset  // 顶部 padding - 滚动偏移
+        var yOffset: CGFloat = edgePadding - contentOffset  // 顶部 padding - 滚动偏移
         
         // 虚拟化渲染统计
         var visibleCount = 0
@@ -587,6 +694,13 @@ class EventListDrawView: UIView {
                 height: EventEntity.itemHeight
             )
             
+            // 如果该项为当前锚定且处于固定状态，跳过其随内容的绘制（稍后以悬浮方式绘制）
+            let originalIndex = records.count - 1 - index
+            if let aIndex = anchoredIndex, aIndex == originalIndex, anchoredEdge != .none {
+                yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
+                continue
+            }
+
             // 虚拟化渲染：只绘制在可见区域内的 EventEntity
             if itemRect.maxY >= drawingBounds.minY && itemRect.minY <= drawingBounds.maxY {
                 // 在可见区域内，执行绘制
@@ -622,6 +736,26 @@ class EventListDrawView: UIView {
                 // Debugger.log("📱 EventEntity[\(index)] 已超出可见区域底部，跳过剩余 \(remainingCount) 个")
                 break
             }
+        }
+
+        // 若存在锚定且需要固定，悬浮绘制该行，使其不随内容离开可见区域
+        if let aIndex = anchoredIndex, anchoredEdge != .none, aIndex >= 0, aIndex < records.count {
+            let pinnedRect = anchoredPinnedRect(in: drawingBounds)
+            let record = records[aIndex]
+            EventEntity.draw(record: record, in: pinnedRect, context: context)
+
+            // 绿色圆形（与普通项一致）
+            let circleRadius: CGFloat = 12
+            let circleCenterX = pinnedRect.maxX - circleRadius - 8
+            let circleCenterY = pinnedRect.midY
+            let circleRect = CGRect(
+                x: circleCenterX - circleRadius,
+                y: circleCenterY - circleRadius,
+                width: circleRadius * 2,
+                height: circleRadius * 2
+            )
+            context.setFillColor(UIColor.green.cgColor)
+            context.fillEllipse(in: circleRect)
         }
 
         // 绘制圆圈连线，显示锁定触摸与圆圈的关联
