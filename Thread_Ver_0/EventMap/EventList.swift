@@ -364,6 +364,32 @@ class EventListDrawView: UIView {
         setNeedsDisplay()
     }
 
+    /// 根据触点位置计算其当前所在的行索引（records 原始索引）
+    /// - Parameter point: 触点在本视图坐标系中的位置
+    /// - Returns: 命中的行索引；未命中则为 nil
+    private func indexAt(point: CGPoint) -> Int? {
+        let drawingWidth = customWidth ?? bounds.width
+        let drawingHeight = customHeight ?? bounds.height
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+
+        var yOffset: CGFloat = edgePadding - contentOffset
+        for (reversedIndex, _) in records.reversed().enumerated() {
+            let itemRect = CGRect(
+                x: drawingBounds.minX + 12,
+                y: drawingBounds.minY + yOffset,
+                width: drawingBounds.width - 24,
+                height: EventEntity.itemHeight
+            )
+            if itemRect.contains(point) {
+                // 转回原始索引（倒序显示）
+                return records.count - 1 - reversedIndex
+            }
+            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
+            if itemRect.minY > drawingBounds.maxY { break }
+        }
+        return nil
+    }
+
     /// 计算圆圈中心位置，用于绘制连线
     private func circleCenter(for index: Int, in drawingBounds: CGRect) -> CGPoint? {
         guard index >= 0 && index < records.count else { return nil }
@@ -773,6 +799,40 @@ class EventListDrawView: UIView {
             }
             context.setLineDash(phase: 0, lengths: [])
             context.restoreGState()
+        }
+
+        // 高亮：当拖拽圆圈的触点进入其他行时，用浅红色覆盖该行
+        if !circleLineStates.isEmpty {
+            var highlightIndices = Set<Int>()
+            for state in circleLineStates.values {
+                if let idx = indexAt(point: state.touchPoint), idx >= 0, idx < records.count, idx != state.circleIndex {
+                    highlightIndices.insert(idx)
+                }
+            }
+            if !highlightIndices.isEmpty {
+                context.saveGState()
+                let overlayColor = UIColor.systemRed.withAlphaComponent(0.15).cgColor
+                for idx in highlightIndices {
+                    let rectToHighlight: CGRect
+                    if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
+                        // 若该行处于锚定固定状态，使用固定位置的 rect
+                        rectToHighlight = anchoredPinnedRect(in: drawingBounds)
+                    } else {
+                        // 根据 contentOffset 计算普通位置
+                        let reversedIndex = records.count - 1 - idx
+                        let y = drawingBounds.minY + edgePadding - contentOffset + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+                        rectToHighlight = CGRect(
+                            x: drawingBounds.minX + 12,
+                            y: y,
+                            width: drawingBounds.width - 24,
+                            height: EventEntity.itemHeight
+                        )
+                    }
+                    context.setFillColor(overlayColor)
+                    context.fill(rectToHighlight)
+                }
+                context.restoreGState()
+            }
         }
         
         // 恢复上下文状态（结束内容裁剪）
