@@ -1013,36 +1013,26 @@ class EventListDrawView: UIView {
             }
         }
 
-        // 高亮B：红圈连线模式下，触点进入的行用浅蓝色覆盖（不画线）
-        if let source = redLinkSourceIndex, !latestTouchPositions.isEmpty {
-            var highlightIndices = Set<Int>()
-            for point in latestTouchPositions.values {
-                if let idx = indexAt(point: point), idx >= 0, idx < records.count, idx != source {
-                    highlightIndices.insert(idx)
-                }
+        // 高亮B：红圈连线模式下，源行用浅蓝色覆盖（不画线）
+        if let source = redLinkSourceIndex, source >= 0, source < records.count {
+            context.saveGState()
+            let overlayColor = UIColor.systemBlue.withAlphaComponent(0.15).cgColor
+            let rectToHighlight: CGRect
+            if let aIndex = anchoredIndex, aIndex == source, anchoredEdge != .none {
+                rectToHighlight = anchoredPinnedRect(in: drawingBounds)
+            } else {
+                let reversedIndex = records.count - 1 - source
+                let y = drawingBounds.minY + edgePadding - contentOffset + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+                rectToHighlight = CGRect(
+                    x: drawingBounds.minX + 12,
+                    y: y,
+                    width: drawingBounds.width - 24,
+                    height: EventEntity.itemHeight
+                )
             }
-            if !highlightIndices.isEmpty {
-                context.saveGState()
-                let overlayColor = UIColor.systemBlue.withAlphaComponent(0.15).cgColor
-                for idx in highlightIndices {
-                    let rectToHighlight: CGRect
-                    if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
-                        rectToHighlight = anchoredPinnedRect(in: drawingBounds)
-                    } else {
-                        let reversedIndex = records.count - 1 - idx
-                        let y = drawingBounds.minY + edgePadding - contentOffset + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
-                        rectToHighlight = CGRect(
-                            x: drawingBounds.minX + 12,
-                            y: y,
-                            width: drawingBounds.width - 24,
-                            height: EventEntity.itemHeight
-                        )
-                    }
-                    context.setFillColor(overlayColor)
-                    context.fill(rectToHighlight)
-                }
-                context.restoreGState()
-            }
+            context.setFillColor(overlayColor)
+            context.fill(rectToHighlight)
+            context.restoreGState()
         }
         
         // 恢复上下文状态（结束内容裁剪）
