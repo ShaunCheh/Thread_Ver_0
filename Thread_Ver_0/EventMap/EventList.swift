@@ -319,6 +319,21 @@ class EventListDrawView: UIView {
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
         
+        // 优先检测：若存在锚定并贴靠在边缘，则使用固定 rect 的绿圈命中
+        do {
+            let circleRadius: CGFloat = 12
+            if let aIndex = anchoredIndex, anchoredEdge != .none {
+                let pinnedRect = anchoredPinnedRect(in: drawingBounds)
+                let circleCenterX = pinnedRect.maxX - circleRadius - 8
+                let circleCenterY = pinnedRect.midY
+                let dx = point.x - circleCenterX
+                let dy = point.y - circleCenterY
+                if (dx*dx + dy*dy) <= circleRadius*circleRadius {
+                    return aIndex
+                }
+            }
+        }
+
         var yOffset: CGFloat = 12 - contentOffset
         let circleRadius: CGFloat = 12  // 与绘制时的半径保持一致
         
@@ -358,6 +373,24 @@ class EventListDrawView: UIView {
         let drawingWidth = customWidth ?? bounds.width
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+
+        // 优先检测：若存在锚定并贴靠在边缘，则使用固定 rect 的红圈命中
+        do {
+            let circleRadius: CGFloat = 12
+            let spacing: CGFloat = 8
+            if let aIndex = anchoredIndex, anchoredEdge != .none {
+                let pinnedRect = anchoredPinnedRect(in: drawingBounds)
+                let greenCenterX = pinnedRect.maxX - circleRadius - 8
+                let greenCenterY = pinnedRect.midY
+                let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+                let redCenterY = greenCenterY
+                let dx = point.x - redCenterX
+                let dy = point.y - redCenterY
+                if (dx*dx + dy*dy) <= circleRadius*circleRadius {
+                    return aIndex
+                }
+            }
+        }
 
         var yOffset: CGFloat = 12 - contentOffset
         let circleRadius: CGFloat = 12  // 红圈半径与绿圈一致
@@ -545,15 +578,23 @@ class EventListDrawView: UIView {
             
             // 优先检测红色圆圈
             if let redIndex = checkRedCircleTap(at: touchLocation) {
+                // 若已存在红圈连线模式，且点击的不是同一行，则忽略（不切换源行）
+                if let activeSource = redLinkSourceIndex, activeSource != redIndex {
+                    Debugger.log("🔴 [红圈点击] 已存在连线源 #\(activeSource)，忽略对 #\(redIndex) 的点击")
+                    class RedTapBlocker: TouchResponder { func handleMove(touch: UITouch, in view: UIView) {}; func handleEnd(touch: UITouch) {} }
+                    touchResponders[touch] = RedTapBlocker()
+                    continue
+                }
+
                 if redLinkSourceIndex == redIndex {
                     // 再次点击同一红圈：切换为关闭红圈连线模式
                     redLinkSourceIndex = nil
-                    // 若锚定当前来源且没有其他圆圈触摸，清除锚定
-                    if anchoredIndex == redIndex && touchResponders.values.first(where: { $0 is CircleResponder }) == nil {
+                    // 退出连线模式的语义：始终清除该源行的锚定（与绿圈松手一致）
+                    if anchoredIndex == redIndex {
                         anchoredIndex = nil
                         anchoredEdge = .none
                         setNeedsDisplay()
-                        Debugger.log("📌 清除锚定行 (红圈关闭)")
+                        Debugger.log("📌 清除锚定行 (红圈关闭，统一行为)")
                     }
                     Debugger.log("🔴 [红圈点击] 退出连线模式: #\(redIndex)")
                 } else {
@@ -997,6 +1038,33 @@ class EventListDrawView: UIView {
                         rectToHighlight = anchoredPinnedRect(in: drawingBounds)
                     } else {
                         // 根据 contentOffset 计算普通位置
+                        let reversedIndex = records.count - 1 - idx
+                        let y = drawingBounds.minY + edgePadding - contentOffset + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+                        rectToHighlight = CGRect(
+                            x: drawingBounds.minX + 12,
+                            y: y,
+                            width: drawingBounds.width - 24,
+                            height: EventEntity.itemHeight
+                        )
+                    }
+                    context.setFillColor(overlayColor)
+                    context.fill(rectToHighlight)
+                }
+                context.restoreGState()
+            }
+        }
+
+        // 高亮A-源：绿色圆圈拖拽时，源行也用与红圈模式相同的浅蓝色覆盖（可有多个源行，多指场景）
+        if !circleLineStates.isEmpty {
+            let sourceIndices = Set(circleLineStates.values.map { $0.circleIndex }.filter { $0 >= 0 && $0 < records.count })
+            if !sourceIndices.isEmpty {
+                context.saveGState()
+                let overlayColor = UIColor.systemBlue.withAlphaComponent(0.15).cgColor
+                for idx in sourceIndices {
+                    let rectToHighlight: CGRect
+                    if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
+                        rectToHighlight = anchoredPinnedRect(in: drawingBounds)
+                    } else {
                         let reversedIndex = records.count - 1 - idx
                         let y = drawingBounds.minY + edgePadding - contentOffset + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
                         rectToHighlight = CGRect(
