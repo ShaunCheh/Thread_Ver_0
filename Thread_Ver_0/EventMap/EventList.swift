@@ -100,8 +100,140 @@ struct EventListViewiOS: UIViewRepresentable {
     }
 }
 
+// MARK: - Touch Responder Protocol
+
+/// Touch 响应者协议
+/// 定义了处理触摸事件的统一接口
+protocol TouchResponder: AnyObject {
+    /// 处理触摸移动
+    func handleMove(touch: UITouch, in view: UIView)
+    
+    /// 处理触摸结束
+    func handleEnd(touch: UITouch)
+    
+    /// 处理触摸取消
+    func handleCancel(touch: UITouch)
+}
+
+// 提供默认实现
+extension TouchResponder {
+    func handleCancel(touch: UITouch) {
+        // 默认与 handleEnd 行为相同
+        handleEnd(touch: touch)
+    }
+}
+
+// MARK: - Circle Responder
+
+/// 圆圈响应者
+/// 负责处理触摸在圆圈上的交互
+class CircleResponder: TouchResponder {
+    /// 锁定的圆圈索引（records 数组的索引）
+    let circleIndex: Int
+    
+    /// 锁定的记录引用（用于日志输出）
+    let record: Record
+    
+    /// 初始触摸位置
+    let initialLocation: CGPoint
+    
+    init(circleIndex: Int, record: Record, initialLocation: CGPoint) {
+        self.circleIndex = circleIndex
+        self.record = record
+        self.initialLocation = initialLocation
+    }
+    
+    func handleMove(touch: UITouch, in view: UIView) {
+        let currentLocation = touch.location(in: view)
+        
+        Debugger.log("🎯 [圆圈持续响应] 索引: #\(circleIndex)")
+        Debugger.log("🎯    → 记录类型: \(record.type.rawValue)")
+        Debugger.log("🎯    → 记录内容: \(record.detail.prefix(20))...")
+        Debugger.log("🎯    → 初始位置: (\(String(format: "%.1f", initialLocation.x)), \(String(format: "%.1f", initialLocation.y)))")
+        Debugger.log("🎯    → 当前位置: (\(String(format: "%.1f", currentLocation.x)), \(String(format: "%.1f", currentLocation.y)))")
+    }
+    
+    func handleEnd(touch: UITouch) {
+        Debugger.log("🎯 [触摸结束-圆圈] 索引: #\(circleIndex)，解除锁定")
+    }
+}
+
+// MARK: - Scroll Responder
+
+/// 滚动响应者
+/// 负责处理触摸在空白区域的滚动交互
+class ScrollResponder: TouchResponder {
+    /// 上一次触摸的Y坐标
+    var lastY: CGFloat
+    
+    /// 弱引用到滚动视图（避免循环引用）
+    weak var scrollView: EventListDrawView?
+    
+    init(lastY: CGFloat, scrollView: EventListDrawView) {
+        self.lastY = lastY
+        self.scrollView = scrollView
+    }
+    
+    func handleMove(touch: UITouch, in view: UIView) {
+        guard let scrollView = scrollView else { return }
+        
+        let currentY = touch.location(in: view).y
+        let deltaY = currentY - lastY
+        
+        // 如果变化量为0，不处理
+        if deltaY == 0 {
+            return
+        }
+        
+        // 记录原始输入
+        let inputDirection = deltaY > 0 ? "向下↓" : "向上↑"
+        Debugger.log("📱 [触摸移动-滚动] 输入: \(inputDirection), deltaY=\(String(format: "%.1f", deltaY))")
+        
+        // 更新 contentOffset
+        let oldOffset = scrollView.contentOffset
+        scrollView.contentOffset -= deltaY * scrollView.scrollMultiplier
+        let newOffset = scrollView.contentOffset
+        
+        // 输出滚动日志
+        if newOffset != oldOffset {
+            let offsetChange = newOffset - oldOffset
+            let listMoveDirection = offsetChange > 0 ? "列表向上移动↑" : "列表向下移动↓"
+            let visibleContent = offsetChange > 0 ? "下方内容变可见" : "上方内容变可见"
+            
+            Debugger.log("📱   → contentOffset: \(String(format: "%.1f", oldOffset)) → \(String(format: "%.1f", newOffset)) (变化: \(String(format: "%+.1f", offsetChange)))")
+            Debugger.log("📱   → \(listMoveDirection), \(visibleContent)")
+            
+            // 计算并输出可见条目
+            let visible = scrollView.calculateVisibleIndices()
+            if let first = visible.first, let last = visible.last {
+                let visibleCount = visible.indices.count
+                if visibleCount <= 5 {
+                    let indexList = visible.indices.map { "#\($0)" }.joined(separator: ", ")
+                    Debugger.log("📱   → 可见条目: [\(indexList)] (共\(visibleCount)个)")
+                } else {
+                    Debugger.log("📱   → 可见条目: #\(first) ~ #\(last) (共\(visibleCount)个)")
+                }
+            } else {
+                Debugger.log("📱   → 可见条目: 无")
+            }
+        } else {
+            let boundary = oldOffset == 0 ? "顶部边界" : "底部边界"
+            Debugger.log("📱   → 已到达\(boundary)，contentOffset保持不变: \(String(format: "%.1f", oldOffset))")
+        }
+        
+        // 更新位置
+        lastY = currentY
+    }
+    
+    func handleEnd(touch: UITouch) {
+        Debugger.log("📱 [触摸结束-滚动] 触摸点已移除")
+    }
+}
+
+// MARK: - EventListDrawView
+
 /// iOS平台：自定义绘制视图
-/// 功能：在一个 UIView 中批量绘制所有 EventEntity，支持手动滚动
+/// 功能：在一个 UIView 中批量绘制所有 EventEntity，支持手动滚动（多点触摸）
 class EventListDrawView: UIView {
     var records: [Record] = [] {
         didSet {
@@ -144,11 +276,8 @@ class EventListDrawView: UIView {
         }
     }
     
-    /// 状态：是否正在操作圆圈
-    private var isCircleTouching: Bool = false
-    
-    /// 上一次触摸的Y坐标（用于计算滚动距离）
-    private var lastTouchY: CGFloat?
+    /// Touch 响应者字典：管理每个触摸点的响应者
+    private var touchResponders: [UITouch: TouchResponder] = [:]
     
     /// 检测点击位置是否在某个绿色圆圈上
     private func checkCircleTap(at point: CGPoint) -> Int? {
@@ -193,119 +322,98 @@ class EventListDrawView: UIView {
     // MARK: - 触摸事件处理
     
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = touches.first else { return }
-        let touchLocation = touch.location(in: self)
-        
-        // 保存触摸位置
-        lastTouchY = touchLocation.y
-        
-        // 检测是否点击了圆圈
-        if let tappedIndex = checkCircleTap(at: touchLocation) {
-            isCircleTouching = true
-            let record = records[tappedIndex]
-            Debugger.success("🎯 [圆圈触摸开始] 索引: #\(tappedIndex)")
-            Debugger.log("🎯    → 记录类型: \(record.type.rawValue)")
-            Debugger.log("🎯    → 记录内容: \(record.detail.prefix(30))...")
-            Debugger.log("🎯    → 触摸位置: (\(String(format: "%.1f", touchLocation.x)), \(String(format: "%.1f", touchLocation.y)))")
-            Debugger.log("📱 [圆圈触摸开始] 状态: 正在操作圆圈，列表滚动已禁用")
-        } else {
-            isCircleTouching = false
+        // 为每个触摸点分配响应者
+        for touch in touches {
+            let touchLocation = touch.location(in: self)
+            
+            // 检测是否点击了圆圈
+            if let tappedIndex = checkCircleTap(at: touchLocation) {
+                // 创建圆圈响应者
+                let record = records[tappedIndex]
+                let responder = CircleResponder(
+                    circleIndex: tappedIndex,
+                    record: record,
+                    initialLocation: touchLocation
+                )
+                touchResponders[touch] = responder
+                
+                Debugger.success("🎯 [触摸开始-圆圈] Touch ID: \(touch.hashValue)")
+                Debugger.log("🎯    → 分配响应者: CircleResponder")
+                Debugger.log("🎯    → 锁定索引: #\(tappedIndex)")
+                Debugger.log("🎯    → 记录类型: \(record.type.rawValue)")
+                Debugger.log("🎯    → 记录内容: \(record.detail.prefix(20))...")
+                Debugger.log("🎯    → 触摸位置: (\(String(format: "%.1f", touchLocation.x)), \(String(format: "%.1f", touchLocation.y)))")
+            } else {
+                // 创建滚动响应者
+                let responder = ScrollResponder(
+                    lastY: touchLocation.y,
+                    scrollView: self
+                )
+                touchResponders[touch] = responder
+                
+                Debugger.log("📱 [触摸开始-滚动] Touch ID: \(touch.hashValue)")
+                Debugger.log("📱    → 分配响应者: ScrollResponder")
+                Debugger.log("📱    → 初始Y坐标: \(String(format: "%.1f", touchLocation.y))")
+            }
         }
+        
+        // 输出当前活跃的触摸点统计
+        Debugger.log("👆 当前活跃触摸点数: \(touchResponders.count)")
+        let circleCount = touchResponders.values.filter { $0 is CircleResponder }.count
+        let scrollCount = touchResponders.values.filter { $0 is ScrollResponder }.count
+        Debugger.log("👆    → 圆圈响应者: \(circleCount)个")
+        Debugger.log("👆    → 滚动响应者: \(scrollCount)个")
     }
     
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = touches.first else { return }
-        let touchLocation = touch.location(in: self)
-        
-        // 如果正在操作圆圈，阻止滚动
-        if isCircleTouching {
-            Debugger.log("📱 [正在操作圆圈] 列表滚动被阻止")
-            return
-        }
-        
-        // 计算Y坐标的变化量
-        guard let lastY = lastTouchY else { return }
-        let deltaY = touchLocation.y - lastY
-        
-        // 如果变化量为0，不处理
-        if deltaY == 0 {
-            return
-        }
-        
-        // 记录原始输入
-        let inputDirection = deltaY > 0 ? "向下↓" : "向上↑"
-        Debugger.log("📱 [触摸移动] 输入: \(inputDirection), deltaY=\(String(format: "%.1f", deltaY))")
-        
-        // 更新 contentOffset
-        // 注意：手指向下移动（deltaY>0）时，列表应该向下移动，contentOffset 应该减少
-        // 手指向上移动（deltaY<0）时，列表应该向上移动，contentOffset 应该增加
-        let oldOffset = contentOffset
-        contentOffset -= deltaY * scrollMultiplier
-        let newOffset = contentOffset
-        
-        // 分析列表移动方向
-        if newOffset != oldOffset {
-            let offsetChange = newOffset - oldOffset
-            let listMoveDirection = offsetChange > 0 ? "列表向上移动↑" : "列表向下移动↓"
-            let visibleContent = offsetChange > 0 ? "下方内容变可见" : "上方内容变可见"
-            
-            Debugger.log("📱   → contentOffset: \(String(format: "%.1f", oldOffset)) → \(String(format: "%.1f", newOffset)) (变化: \(String(format: "%+.1f", offsetChange)))")
-            Debugger.log("📱   → \(listMoveDirection), \(visibleContent)")
-            
-            // 计算并输出可见条目
-            let visible = calculateVisibleIndices()
-            if let first = visible.first, let last = visible.last {
-                let visibleCount = visible.indices.count
-                if visibleCount <= 5 {
-                    // 如果可见条目少，显示所有序号
-                    let indexList = visible.indices.map { "#\($0)" }.joined(separator: ", ")
-                    Debugger.log("📱   → 可见条目: [\(indexList)] (共\(visibleCount)个)")
-                } else {
-                    // 如果可见条目多，只显示范围
-                    Debugger.log("📱   → 可见条目: #\(first) ~ #\(last) (共\(visibleCount)个)")
-                }
-            } else {
-                Debugger.log("📱   → 可见条目: 无")
+        // 为每个触摸点调用对应的响应者
+        for touch in touches {
+            guard let responder = touchResponders[touch] else {
+                Debugger.error("⚠️ [触摸移动] Touch ID: \(touch.hashValue) 没有对应的响应者")
+                continue
             }
-        } else {
-            // 已经到达滚动边界
-            let boundary = oldOffset == 0 ? "顶部边界" : "底部边界"
-            Debugger.log("📱   → 已到达\(boundary)，contentOffset保持不变: \(String(format: "%.1f", oldOffset))")
             
-            // 即使到达边界，也输出当前可见条目
-            let visible = calculateVisibleIndices()
-            if let first = visible.first, let last = visible.last {
-                let visibleCount = visible.indices.count
-                if visibleCount <= 5 {
-                    let indexList = visible.indices.map { "#\($0)" }.joined(separator: ", ")
-                    Debugger.log("📱   → 可见条目: [\(indexList)] (共\(visibleCount)个)")
-                } else {
-                    Debugger.log("📱   → 可见条目: #\(first) ~ #\(last) (共\(visibleCount)个)")
-                }
-            }
+            responder.handleMove(touch: touch, in: self)
         }
-        
-        // 更新上一次的Y坐标
-        lastTouchY = touchLocation.y
     }
     
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        // 重置状态
-        lastTouchY = nil
+        // 为每个触摸点调用结束回调并移除响应者
+        for touch in touches {
+            guard let responder = touchResponders[touch] else {
+                Debugger.error("⚠️ [触摸结束] Touch ID: \(touch.hashValue) 没有对应的响应者")
+                continue
+            }
+            
+            responder.handleEnd(touch: touch)
+            touchResponders.removeValue(forKey: touch)
+        }
         
-        if isCircleTouching {
-            isCircleTouching = false
-            Debugger.log("📱 [圆圈触摸结束] 状态已重置，列表滚动已启用")
+        // 输出当前活跃的触摸点统计
+        if touchResponders.isEmpty {
+            Debugger.log("👆 所有触摸点已结束")
+        } else {
+            Debugger.log("👆 当前剩余活跃触摸点数: \(touchResponders.count)")
         }
     }
     
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        // 重置状态（与 touchesEnded 相同）
-        lastTouchY = nil
+        // 为每个触摸点调用取消回调并移除响应者
+        for touch in touches {
+            guard let responder = touchResponders[touch] else {
+                Debugger.error("⚠️ [触摸取消] Touch ID: \(touch.hashValue) 没有对应的响应者")
+                continue
+            }
+            
+            responder.handleCancel(touch: touch)
+            touchResponders.removeValue(forKey: touch)
+        }
         
-        if isCircleTouching {
-            isCircleTouching = false
-            Debugger.log("📱 [圆圈触摸取消] 状态已重置，列表滚动已启用")
+        // 输出当前活跃的触摸点统计
+        if touchResponders.isEmpty {
+            Debugger.log("👆 所有触摸点已取消")
+        } else {
+            Debugger.log("👆 当前剩余活跃触摸点数: \(touchResponders.count)")
         }
     }
     
@@ -325,7 +433,7 @@ class EventListDrawView: UIView {
     
     /// 计算当前可见的条目索引范围
     /// 返回值：(firstVisibleIndex, lastVisibleIndex, visibleIndices)
-    private func calculateVisibleIndices() -> (first: Int?, last: Int?, indices: [Int]) {
+    fileprivate func calculateVisibleIndices() -> (first: Int?, last: Int?, indices: [Int]) {
         guard !records.isEmpty else { return (nil, nil, []) }
         
         let drawingHeight = customHeight ?? bounds.height
@@ -860,7 +968,7 @@ class EventListDrawViewMac: NSView {
     
     /// 计算当前可见的条目索引范围
     /// 返回值：(firstVisibleIndex, lastVisibleIndex, visibleIndices)
-    private func calculateVisibleIndices() -> (first: Int?, last: Int?, indices: [Int]) {
+    fileprivate func calculateVisibleIndices() -> (first: Int?, last: Int?, indices: [Int]) {
         guard !records.isEmpty else { return (nil, nil, []) }
         
         let drawingHeight = customHeight ?? bounds.height
