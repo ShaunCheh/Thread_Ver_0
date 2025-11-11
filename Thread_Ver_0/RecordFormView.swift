@@ -8,7 +8,8 @@
 import SwiftUI
 
 struct RecordFormView: View {
-    @ObservedObject var config = Config.shared
+    // 移除 @ObservedObject 以避免不必要的视图重绘
+    // 直接在需要时读取 Config.shared
     
     @State private var selectedType: Record.RecordType = .cue
     @State private var detailText: String = ""
@@ -118,24 +119,8 @@ struct RecordFormView: View {
             
             // Detail输入框
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Detail:")
-                        .font(.headline)
-                    
-                    Spacer()
-                    
-                    #if os(iOS)
-                    if isDetailFocused {
-                        Button(action: {
-                            isDetailFocused = false
-                        }) {
-                            Text("完成")
-                                .font(.subheadline)
-                                .foregroundColor(.accentColor)
-                        }
-                    }
-                    #endif
-                }
+                Text("Detail:")
+                    .font(.headline)
                 
                 #if os(macOS)
                 TextEditor(text: $detailText)
@@ -218,7 +203,7 @@ struct RecordFormView: View {
         
         // 检查是否选择了文件
         Debugger.log("检查是否选择了文件...")
-        guard let filePath = config.selectedFilePath else {
+        guard let filePath = Config.shared.selectedFilePath else {
             Debugger.error("未选择文件")
             alertTitle = "未选择文件"
             alertMessage = "请先选择一个文件来保存记录"
