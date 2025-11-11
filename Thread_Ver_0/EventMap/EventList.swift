@@ -414,21 +414,37 @@ class EventListDrawView: UIView {
 
     /// 根据当前状态（优先连线，其次被选中）刷新锚定行
     private func refreshAnchoring() {
-        if let ls = linkingState, ls.mode == .green {
-            anchoredIndex = ls.sourceIndex
-            anchoredEdge = .none
-            Debugger.log("📌 设定锚定行(连线): #\(ls.sourceIndex)")
-        } else if let s = selectedIndex {
-            anchoredIndex = s
-            anchoredEdge = .none
-            Debugger.log("📌 设定锚定行(被选中): #\(s)")
-        } else {
-            if anchoredIndex != nil {
-                Debugger.log("📌 清除锚定行(无状态)")
+        let prevIndex = anchoredIndex
+        let prevEdge = anchoredEdge
+
+        // 目标优先级：连线源 > 被选中
+        let targetIndex: Int? = {
+            if let ls = linkingState, ls.mode == .green { return ls.sourceIndex }
+            if let s = selectedIndex { return s }
+            return nil
+        }()
+
+        if let target = targetIndex {
+            anchoredIndex = target
+            // 若目标与之前相同，则保留原有固定边缘（避免状态切换导致悬浮丢失）
+            if prevIndex == target {
+                anchoredEdge = prevEdge
+                if anchoredEdge != .none {
+                    Debugger.log("📌 保留锚定(未变更) idx=#\(target) edge=\(anchoredEdge == .top ? "top" : "bottom")")
+                } else {
+                    Debugger.log("📌 设定锚定行(维持) idx=#\(target) edge=none")
+                }
+            } else {
+                anchoredEdge = .none
+                let tag = (linkingState != nil) ? "连线" : "被选中"
+                Debugger.log("📌 设定锚定行(\(tag)) idx=#\(target) edge=none")
             }
+        } else {
+            if anchoredIndex != nil { Debugger.log("📌 清除锚定行(无状态)") }
             anchoredIndex = nil
             anchoredEdge = .none
         }
+
         setNeedsDisplay()
     }
 
