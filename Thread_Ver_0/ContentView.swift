@@ -8,27 +8,42 @@
 import SwiftUI
 
 struct ContentView: View {
+    // 选中的Tab及记录页刷新计数
+    private enum MainTab: Hashable { case record, list, viewer, files }
+    @State private var selectedTab: MainTab = .record
+    @State private var recordRefreshTick: Int = 0
+
     var body: some View {
-        TabView {
-            RecordFormView()
+        TabView(selection: $selectedTab) {
+            RecordFormView(refreshTrigger: recordRefreshTick)
                 .tabItem {
                     Label("记录", systemImage: "square.and.pencil")
                 }
+                .tag(MainTab.record)
             
             RecordList()
                 .tabItem {
                     Label("列表", systemImage: "list.bullet")
                 }
+                .tag(MainTab.list)
             
             FileViewerView()
                 .tabItem {
                     Label("查看", systemImage: "doc.text")
                 }
+                .tag(MainTab.viewer)
             
             FileManagerView()
                 .tabItem {
                     Label("文件", systemImage: "folder.fill")
                 }
+                .tag(MainTab.files)
+        }
+        .onChange(of: selectedTab) { newValue in
+            if newValue == .record {
+                // 每次切换回记录页，触发一次刷新信号
+                recordRefreshTick &+= 1
+            }
         }
     }
 }

@@ -18,6 +18,7 @@ struct RecordFormView: View {
     @State private var alertMessage = ""
     @State private var alertTitle = ""
     @FocusState private var isDetailFocused: Bool
+    let refreshTrigger: Int
     
     var body: some View {
         VStack(spacing: 20) {
@@ -186,6 +187,16 @@ struct RecordFormView: View {
             }
         }
         #endif
+        .onAppear {
+            // 每次进入该页面时，自动刷新为当前时间
+            selectedDate = Date()
+            Debugger.log("⏱️ 进入记录页，时间已刷新为当前")
+        }
+        .onChange(of: refreshTrigger) { _ in
+            // 每次父视图发出刷新信号（切换到该Tab）时，刷新为当前时间
+            selectedDate = Date()
+            Debugger.log("🔁 切换到记录Tab，时间刷新为当前")
+        }
     }
     
     // MARK: - Helper Functions
@@ -314,6 +325,6 @@ struct RecordFormView: View {
 }
 
 #Preview {
-    RecordFormView()
+    RecordFormView(refreshTrigger: 0)
 }
 
