@@ -239,10 +239,12 @@ class EventListDrawView: UIView {
         // 最近一次触发触感反馈的目标圆圈索引（防止在同一目标内重复触发）
         var lastHapticTargetIndex: Int? = nil
     }
-    /// 统一的连线状态（红/绿模式）
-    private enum LinkingMode { case red, green }
+    /// 统一的连线状态（仅用于绿圈“连线状态”会话）
+    private enum LinkingMode { case green }
     private struct LinkingState { var mode: LinkingMode; var sourceIndex: Int; var greenTouchCount: Int }
     private var linkingState: LinkingState? = nil
+    /// 红圈“被选中状态”的源索引（蓝色高亮）
+    private var selectedIndex: Int? = nil
 
     /// 记录所有活动触点的最新位置（用于红圈模式下的浅蓝高亮）
     private var latestTouchPositions: [UITouch: CGPoint] = [:]
@@ -410,14 +412,24 @@ class EventListDrawView: UIView {
         return nil
     }
 
-    /// 清除指定行的锚定（若当前锚定即该行）
-    private func clearAnchoringFor(_ index: Int) {
-        if anchoredIndex == index {
+    /// 根据当前状态（优先连线，其次被选中）刷新锚定行
+    private func refreshAnchoring() {
+        if let ls = linkingState, ls.mode == .green {
+            anchoredIndex = ls.sourceIndex
+            anchoredEdge = .none
+            Debugger.log("📌 设定锚定行(连线): #\(ls.sourceIndex)")
+        } else if let s = selectedIndex {
+            anchoredIndex = s
+            anchoredEdge = .none
+            Debugger.log("📌 设定锚定行(被选中): #\(s)")
+        } else {
+            if anchoredIndex != nil {
+                Debugger.log("📌 清除锚定行(无状态)")
+            }
             anchoredIndex = nil
             anchoredEdge = .none
-            setNeedsDisplay()
-            Debugger.log("📌 清除锚定行 (统一)")
         }
+        setNeedsDisplay()
     }
 
     /// 创建或更新连线状态
@@ -570,44 +582,28 @@ class EventListDrawView: UIView {
             let touchLocation = touch.location(in: self)
             latestTouchPositions[touch] = touchLocation
             
-            // 优先检测红色圆圈
+            // 优先检测红色圆圈（被选中状态：蓝色高亮）
             if let redIndex = checkRedCircleTap(at: touchLocation) {
                 // 明确打印：红色圆圈被点击
                 Debugger.log("🔴 [红圈点击] 行: #\(redIndex)")
-                if let ls = linkingState {
-                    switch ls.mode {
-                    case .red:
-                        if ls.sourceIndex == redIndex {
-                            // 再次点击同一红圈：退出红模式
-                            linkingState = nil
-                            clearAnchoringFor(redIndex)
-                            Debugger.log("🔴 [红圈点击] 退出连线模式: #\(redIndex)")
-                            Debugger.log("🔵 [蓝高亮恢复] 行: #\(redIndex) (红圈模式)")
-                            setNeedsDisplay()
-                        } else {
-                            // 忽略其他行
-                            Debugger.log("🔴 [红圈点击] 已存在连线源 #\(ls.sourceIndex)，忽略对 #\(redIndex) 的点击")
-                            class RedTapBlocker: TouchResponder { func handleMove(touch: UITouch, in view: UIView) {}; func handleEnd(touch: UITouch) {} }
-                            touchResponders[touch] = RedTapBlocker()
-                            continue
-                        }
-                    case .green:
-                        // 绿模式中不响应红圈切换
-                        Debugger.log("🔴 [红圈点击] 忽略（绿模式活动中），tap=#\(redIndex)")
-                        class RedTapBlocker: TouchResponder { func handleMove(touch: UITouch, in view: UIView) {}; func handleEnd(touch: UITouch) {} }
-                        touchResponders[touch] = RedTapBlocker()
-                        continue
-                    }
-                } else {
-                    // 激活红模式
-                    linkingState = LinkingState(mode: .red, sourceIndex: redIndex, greenTouchCount: 0)
-                    // 设定锚定：与绿圈逻辑一致，滚动时可贴靠
-                    anchoredIndex = redIndex
-                    anchoredEdge = .none
-                    setNeedsDisplay()
-                    Debugger.success("🔴 [红圈点击] 进入连线模式: #\(redIndex)")
-                    Debugger.log("📌 设定锚定行(红圈): #\(redIndex)")
+                // 若正在连线状态，红圈点击忽略，避免状态冲突
+                if let ls = linkingState, ls.mode == .green {
+                    Debugger.log("🔴 [红圈点击] 忽略（连线状态活动中），tap=#\(redIndex)")
+                    class RedTapBlocker: TouchResponder { func handleMove(touch: UITouch, in view: UIView) {}; func handleEnd(touch: UITouch) {} }
+                    touchResponders[touch] = RedTapBlocker()
+                    continue
                 }
+
+                if selectedIndex == redIndex {
+                    // 取消被选中状态
+                    selectedIndex = nil
+                    Debugger.log("🔴 [红圈点击] 离开被选中: #\(redIndex)")
+                } else {
+                    // 进入被选中状态
+                    selectedIndex = redIndex
+                    Debugger.success("🔴 [红圈点击] 进入被选中: #\(redIndex)")
+                }
+                refreshAnchoring()
 
                 // 吃掉本次触摸，避免触发滚动
                 class RedTapResponder: TouchResponder {
@@ -633,21 +629,13 @@ class EventListDrawView: UIView {
                 // 明确打印：绿色圆圈被点击
                 Debugger.log("🟢 [绿圈点击] 行: #\(tappedIndex)")
 
-                // 统一状态：若处于红模式，开始绿模式时自动退出红模式
-                if let ls = linkingState, ls.mode == .red {
-                    Debugger.log("🟢 [绿圈开始] 自动退出红模式 src=#\(ls.sourceIndex)")
-                    clearAnchoringFor(ls.sourceIndex)
-                    linkingState = nil
-                }
                 if linkingState == nil {
                     linkingState = LinkingState(mode: .green, sourceIndex: tappedIndex, greenTouchCount: 1)
                 } else if var ls = linkingState {
-                    // 已在绿模式：增加触点计数（保持 sourceIndex 不变，策略可调整）
-                    ls.mode = .green
                     ls.greenTouchCount += 1
                     linkingState = ls
                 }
-                setNeedsDisplay()
+                refreshAnchoring()
 
                 // 如果目前没有锚定项，则将当前圆圈对应的行设为锚定目标
                 if anchoredIndex == nil {
@@ -730,14 +718,13 @@ class EventListDrawView: UIView {
                 // 明确打印：绿色圆圈松开
                 Debugger.log("🟢 [绿圈松开] 行: #\(circleResponder.circleIndex)")
                 removeLineState(for: touch)
-                // 统一状态：减少绿模式触点计数，归零则清除状态与锚定
+                // 连线状态：减少触点计数，归零则离开连线并恢复被选中锚定
                 if var ls = linkingState, ls.mode == .green {
                     ls.greenTouchCount = max(0, ls.greenTouchCount - 1)
                     if ls.greenTouchCount == 0 {
-                        Debugger.log("🔵 [蓝高亮恢复] 行: #\(ls.sourceIndex) (绿圈模式)")
-                        clearAnchoringFor(ls.sourceIndex)
+                        Debugger.log("� [连线结束] 源: #\(ls.sourceIndex)")
                         linkingState = nil
-                        setNeedsDisplay()
+                        refreshAnchoring()
                     } else {
                         linkingState = ls
                     }
@@ -782,14 +769,13 @@ class EventListDrawView: UIView {
             responder.handleCancel(touch: touch)
             if responder is CircleResponder {
                 removeLineState(for: touch)
-                // 统一状态：取消同 touchesEnded 的处理
+                // 连线状态：取消同 touchesEnded 的处理
                 if var ls = linkingState, ls.mode == .green {
                     ls.greenTouchCount = max(0, ls.greenTouchCount - 1)
                     if ls.greenTouchCount == 0 {
-                        Debugger.log("🔵 [蓝高亮恢复] 行: #\(ls.sourceIndex) (绿圈模式-取消)")
-                        clearAnchoringFor(ls.sourceIndex)
+                        Debugger.log("� [连线取消] 源: #\(ls.sourceIndex)")
                         linkingState = nil
-                        setNeedsDisplay()
+                        refreshAnchoring()
                     } else {
                         linkingState = ls
                     }
@@ -1100,11 +1086,33 @@ class EventListDrawView: UIView {
             }
         }
 
-        // 统一蓝色高亮：仅根据 linkingState.sourceIndex 绘制
+        // 黄色高亮：连线状态下，源行使用黄色覆盖以示区分
         if let ls = linkingState, ls.sourceIndex >= 0, ls.sourceIndex < records.count {
             context.saveGState()
-            let overlayColor = UIColor.systemBlue.withAlphaComponent(0.15).cgColor
+            let overlayColor = UIColor.systemYellow.withAlphaComponent(0.18).cgColor
             let idx = ls.sourceIndex
+            let rectToHighlight: CGRect
+            if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
+                rectToHighlight = anchoredPinnedRect(in: drawingBounds)
+            } else {
+                let reversedIndex = records.count - 1 - idx
+                let y = drawingBounds.minY + edgePadding - contentOffset + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+                rectToHighlight = CGRect(
+                    x: drawingBounds.minX + 12,
+                    y: y,
+                    width: drawingBounds.width - 24,
+                    height: EventEntity.itemHeight
+                )
+            }
+            context.setFillColor(overlayColor)
+            context.fill(rectToHighlight)
+            context.restoreGState()
+        }
+
+        // 蓝色高亮：仅用于红圈“被选中状态”的行（当未处于连线状态时显示）
+        if linkingState == nil, let idx = selectedIndex, idx >= 0, idx < records.count {
+            context.saveGState()
+            let overlayColor = UIColor.systemBlue.withAlphaComponent(0.15).cgColor
             let rectToHighlight: CGRect
             if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
                 rectToHighlight = anchoredPinnedRect(in: drawingBounds)
