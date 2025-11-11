@@ -86,6 +86,7 @@ struct EventListViewiOS: UIViewRepresentable {
         view.customHeight = height
         view.showBorder = showBorder
         view.scrollMultiplier = scrollMultiplier
+        view.isMultipleTouchEnabled = true  // 必须允许多点触摸
         view.backgroundColor = .clear
         return view
     }
@@ -176,7 +177,7 @@ class ScrollResponder: TouchResponder {
     
     func handleMove(touch: UITouch, in view: UIView) {
         guard let scrollView = scrollView else { return }
-        
+
         let currentY = touch.location(in: view).y
         let deltaY = currentY - lastY
         
@@ -224,9 +225,14 @@ class ScrollResponder: TouchResponder {
         // 更新位置
         lastY = currentY
     }
-    
+
     func handleEnd(touch: UITouch) {
         Debugger.log("📱 [触摸结束-滚动] 触摸点已移除")
+    }
+
+    /// 仅同步位置信息，避免被抑制滚动时跳变
+    func synchronizePosition(with touch: UITouch, in view: UIView) {
+        lastY = touch.location(in: view).y
     }
 }
 
@@ -278,6 +284,11 @@ class EventListDrawView: UIView {
     
     /// Touch 响应者字典：管理每个触摸点的响应者
     private var touchResponders: [UITouch: TouchResponder] = [:]
+
+    /// 检查当前是否存在可滚动的响应者
+    private var hasActiveScrollResponder: Bool {
+        touchResponders.values.contains { $0 is ScrollResponder }
+    }
     
     /// 检测点击位置是否在某个绿色圆圈上
     private func checkCircleTap(at point: CGPoint) -> Int? {
@@ -366,14 +377,31 @@ class EventListDrawView: UIView {
     }
     
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        // 如果全部触摸点都锁定了圆圈，提前输出调试信息
+        if !touchResponders.isEmpty && !hasActiveScrollResponder {
+            Debugger.log("📱 [滚动] 所有触摸点都锁定了圆圈，列表不滚动")
+        }
+
+        var hasHandledScroll = false
+
         // 为每个触摸点调用对应的响应者
         for touch in touches {
             guard let responder = touchResponders[touch] else {
                 Debugger.error("⚠️ [触摸移动] Touch ID: \(touch.hashValue) 没有对应的响应者")
                 continue
             }
-            
-            responder.handleMove(touch: touch, in: self)
+
+            if let scrollResponder = responder as? ScrollResponder {
+                if hasHandledScroll {
+                    // 仍需同步位置，避免下一次变更出现跳跃
+                    scrollResponder.synchronizePosition(with: touch, in: self)
+                } else {
+                    scrollResponder.handleMove(touch: touch, in: self)
+                    hasHandledScroll = true
+                }
+            } else {
+                responder.handleMove(touch: touch, in: self)
+            }
         }
     }
     
