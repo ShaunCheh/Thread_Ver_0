@@ -253,6 +253,8 @@ class EventListDrawView: UIView {
     private struct CircleLineState {
         let circleIndex: Int
         var touchPoint: CGPoint
+        // 最近一次触发触感反馈的目标圆圈索引（防止在同一目标内重复触发）
+        var lastHapticTargetIndex: Int? = nil
     }
     var records: [Record] = [] {
         didSet {
@@ -348,13 +350,30 @@ class EventListDrawView: UIView {
 
     /// 创建或更新连线状态
     private func createLineState(for touch: UITouch, circleIndex: Int, point: CGPoint) {
-        circleLineStates[touch] = CircleLineState(circleIndex: circleIndex, touchPoint: point)
+        circleLineStates[touch] = CircleLineState(circleIndex: circleIndex, touchPoint: point, lastHapticTargetIndex: nil)
         setNeedsDisplay()
     }
 
     private func updateLineState(for touch: UITouch, point: CGPoint) {
         guard var state = circleLineStates[touch] else { return }
         state.touchPoint = point
+
+        // 检测是否进入了某一行的绿色圆圈区域（不包含源行）
+        if let enteredIndex = circleIndexAt(point: point), enteredIndex != state.circleIndex {
+            if state.lastHapticTargetIndex != enteredIndex {
+                // 首次进入该目标圆圈，触发触感反馈
+                let generator = UIImpactFeedbackGenerator(style: .medium)
+                generator.prepare()
+                generator.impactOccurred()
+                state.lastHapticTargetIndex = enteredIndex
+                // Debug 日志
+                Debugger.log("📳 触感反馈：进入圆圈 #\(enteredIndex)")
+            }
+        } else {
+            // 离开所有目标圆圈时，清空记录，便于下次再次进入可触发
+            state.lastHapticTargetIndex = nil
+        }
+
         circleLineStates[touch] = state
         setNeedsDisplay()
     }
@@ -416,6 +435,59 @@ class EventListDrawView: UIView {
         let circleCenterX = itemRect.maxX - circleRadius - 8
         let circleCenterY = itemRect.midY
         return CGPoint(x: circleCenterX, y: circleCenterY)
+    }
+
+    /// 计算触点是否落入某一行的绿色圆圈区域，返回该行原始索引
+    /// - Parameter point: 触点位置（视图坐标系）
+    /// - Returns: 命中的行索引（records 原始索引）；否则为 nil
+    private func circleIndexAt(point: CGPoint) -> Int? {
+        let drawingWidth = customWidth ?? bounds.width
+        let drawingHeight = customHeight ?? bounds.height
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+
+        let circleRadius: CGFloat = 12
+
+        // 1) 若存在锚定并固定在边缘，优先检测固定位置的圆圈
+        if let aIndex = anchoredIndex, anchoredEdge != .none {
+            let pinnedRect = anchoredPinnedRect(in: drawingBounds)
+            let center = CGPoint(x: pinnedRect.maxX - circleRadius - 8, y: pinnedRect.midY)
+            let dx = point.x - center.x
+            let dy = point.y - center.y
+            if (dx*dx + dy*dy) <= circleRadius*circleRadius {
+                return aIndex
+            }
+        }
+
+        // 2) 常规（非固定）位置的圆圈命中检测（倒序显示，需转换索引）
+        var yOffset: CGFloat = edgePadding - contentOffset
+        for (reversedIndex, _) in records.reversed().enumerated() {
+            let itemRect = CGRect(
+                x: drawingBounds.minX + 12,
+                y: drawingBounds.minY + yOffset,
+                width: drawingBounds.width - 24,
+                height: EventEntity.itemHeight
+            )
+
+            // 如果该项是当前锚定且处于固定状态，则已在上面检测，避免重复
+            let originalIndex = records.count - 1 - reversedIndex
+            if let aIndex = anchoredIndex, aIndex == originalIndex, anchoredEdge != .none {
+                yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
+                if itemRect.minY > drawingBounds.maxY { break }
+                continue
+            }
+
+            let center = CGPoint(x: itemRect.maxX - circleRadius - 8, y: itemRect.midY)
+            let dx = point.x - center.x
+            let dy = point.y - center.y
+            if (dx*dx + dy*dy) <= circleRadius*circleRadius {
+                return originalIndex
+            }
+
+            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
+            if itemRect.minY > drawingBounds.maxY { break }
+        }
+
+        return nil
     }
     
     // MARK: - 触摸事件处理
