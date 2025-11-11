@@ -256,6 +256,11 @@ class EventListDrawView: UIView {
         // 最近一次触发触感反馈的目标圆圈索引（防止在同一目标内重复触发）
         var lastHapticTargetIndex: Int? = nil
     }
+    /// 红色圆圈“连线模式”的源索引（点击红圈后进入该模式，行为类似圆圈连线，但不画线）
+    private var redLinkSourceIndex: Int? = nil
+
+    /// 记录所有活动触点的最新位置（用于红圈模式下的浅蓝高亮）
+    private var latestTouchPositions: [UITouch: CGPoint] = [:]
     var records: [Record] = [] {
         didSet {
             // 更新内容大小
@@ -345,6 +350,46 @@ class EventListDrawView: UIView {
             }
         }
         
+        return nil
+    }
+
+    /// 检测点击位置是否在某个红色圆圈上
+    private func checkRedCircleTap(at point: CGPoint) -> Int? {
+        let drawingWidth = customWidth ?? bounds.width
+        let drawingHeight = customHeight ?? bounds.height
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+
+        var yOffset: CGFloat = 12 - contentOffset
+        let circleRadius: CGFloat = 12  // 红圈半径与绿圈一致
+        let spacing: CGFloat = 8        // 红圈与绿圈之间的间距
+
+        for (index, _) in records.reversed().enumerated() {
+            let itemRect = CGRect(
+                x: drawingBounds.minX + 12,
+                y: drawingBounds.minY + yOffset,
+                width: drawingBounds.width - 24,
+                height: EventEntity.itemHeight
+            )
+
+            // 绿圈中心（用于计算红圈中心）
+            let greenCenterX = itemRect.maxX - circleRadius - 8
+            let greenCenterY = itemRect.midY
+
+            // 红圈中心：位于绿圈左侧（间距 + 一个直径）
+            let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+            let redCenterY = greenCenterY
+
+            // 命中检测
+            let dx = point.x - redCenterX
+            let dy = point.y - redCenterY
+            if (dx * dx + dy * dy) <= circleRadius * circleRadius {
+                let originalIndex = records.count - 1 - index
+                return originalIndex
+            }
+
+            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
+            if itemRect.minY > drawingBounds.maxY { break }
+        }
         return nil
     }
 
@@ -496,7 +541,41 @@ class EventListDrawView: UIView {
         // 为每个触摸点分配响应者
         for touch in touches {
             let touchLocation = touch.location(in: self)
+            latestTouchPositions[touch] = touchLocation
             
+            // 优先检测红色圆圈
+            if let redIndex = checkRedCircleTap(at: touchLocation) {
+                if redLinkSourceIndex == redIndex {
+                    // 再次点击同一红圈：切换为关闭红圈连线模式
+                    redLinkSourceIndex = nil
+                    // 若锚定当前来源且没有其他圆圈触摸，清除锚定
+                    if anchoredIndex == redIndex && touchResponders.values.first(where: { $0 is CircleResponder }) == nil {
+                        anchoredIndex = nil
+                        anchoredEdge = .none
+                        setNeedsDisplay()
+                        Debugger.log("📌 清除锚定行 (红圈关闭)")
+                    }
+                    Debugger.log("🔴 [红圈点击] 退出连线模式: #\(redIndex)")
+                } else {
+                    // 激活红圈连线模式
+                    redLinkSourceIndex = redIndex
+                    // 设定锚定：与绿圈逻辑一致，滚动时可贴靠
+                    anchoredIndex = redIndex
+                    anchoredEdge = .none
+                    setNeedsDisplay()
+                    Debugger.success("🔴 [红圈点击] 进入连线模式: #\(redIndex)")
+                    Debugger.log("📌 设定锚定行(红圈): #\(redIndex)")
+                }
+
+                // 吃掉本次触摸，避免触发滚动
+                class RedTapResponder: TouchResponder {
+                    func handleMove(touch: UITouch, in view: UIView) {}
+                    func handleEnd(touch: UITouch) {}
+                }
+                touchResponders[touch] = RedTapResponder()
+                continue
+            }
+
             // 检测是否点击了圆圈
             if let tappedIndex = checkCircleTap(at: touchLocation) {
                 // 创建圆圈响应者
@@ -555,6 +634,7 @@ class EventListDrawView: UIView {
 
         // 为每个触摸点调用对应的响应者
         for touch in touches {
+            latestTouchPositions[touch] = touch.location(in: self)
             guard let responder = touchResponders[touch] else {
                 Debugger.error("⚠️ [触摸移动] Touch ID: \(touch.hashValue) 没有对应的响应者")
                 continue
@@ -578,6 +658,7 @@ class EventListDrawView: UIView {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         // 为每个触摸点调用结束回调并移除响应者
         for touch in touches {
+            latestTouchPositions.removeValue(forKey: touch)
             guard let responder = touchResponders[touch] else {
                 Debugger.error("⚠️ [触摸结束] Touch ID: \(touch.hashValue) 没有对应的响应者")
                 continue
@@ -617,6 +698,7 @@ class EventListDrawView: UIView {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         // 为每个触摸点调用取消回调并移除响应者
         for touch in touches {
+            latestTouchPositions.removeValue(forKey: touch)
             guard let responder = touchResponders[touch] else {
                 Debugger.error("⚠️ [触摸取消] Touch ID: \(touch.hashValue) 没有对应的响应者")
                 continue
@@ -817,6 +899,18 @@ class EventListDrawView: UIView {
                 
                 context.setFillColor(UIColor.green.cgColor)
                 context.fillEllipse(in: circleRect)
+
+                // 在绿色圆形左侧绘制红色圆形
+                let spacing: CGFloat = 8
+                let redCenterX = circleCenterX - (2 * circleRadius + spacing)
+                let redCircleRect = CGRect(
+                    x: redCenterX - circleRadius,
+                    y: circleCenterY - circleRadius,
+                    width: circleRadius * 2,
+                    height: circleRadius * 2
+                )
+                context.setFillColor(UIColor.red.cgColor)
+                context.fillEllipse(in: redCircleRect)
                 
                 visibleCount += 1
             } else {
@@ -854,9 +948,21 @@ class EventListDrawView: UIView {
             )
             context.setFillColor(UIColor.green.cgColor)
             context.fillEllipse(in: circleRect)
+
+            // 红色圆形（与普通项一致，位于绿圈左侧）
+            let spacing: CGFloat = 8
+            let redCenterX = circleCenterX - (2 * circleRadius + spacing)
+            let redCircleRect = CGRect(
+                x: redCenterX - circleRadius,
+                y: circleCenterY - circleRadius,
+                width: circleRadius * 2,
+                height: circleRadius * 2
+            )
+            context.setFillColor(UIColor.red.cgColor)
+            context.fillEllipse(in: redCircleRect)
         }
 
-        // 绘制圆圈连线，显示锁定触摸与圆圈的关联
+        // 绘制圆圈连线，显示锁定触摸与圆圈的关联（仅绿色圆圈拖拽时）
         if !circleLineStates.isEmpty {
             context.saveGState()
             context.setLineWidth(2)
@@ -873,7 +979,7 @@ class EventListDrawView: UIView {
             context.restoreGState()
         }
 
-        // 高亮：当拖拽圆圈的触点进入其他行时，用浅红色覆盖该行
+        // 高亮A：绿色圆圈拖拽时，触点进入的行用浅红色覆盖
         if !circleLineStates.isEmpty {
             var highlightIndices = Set<Int>()
             for state in circleLineStates.values {
@@ -891,6 +997,38 @@ class EventListDrawView: UIView {
                         rectToHighlight = anchoredPinnedRect(in: drawingBounds)
                     } else {
                         // 根据 contentOffset 计算普通位置
+                        let reversedIndex = records.count - 1 - idx
+                        let y = drawingBounds.minY + edgePadding - contentOffset + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+                        rectToHighlight = CGRect(
+                            x: drawingBounds.minX + 12,
+                            y: y,
+                            width: drawingBounds.width - 24,
+                            height: EventEntity.itemHeight
+                        )
+                    }
+                    context.setFillColor(overlayColor)
+                    context.fill(rectToHighlight)
+                }
+                context.restoreGState()
+            }
+        }
+
+        // 高亮B：红圈连线模式下，触点进入的行用浅蓝色覆盖（不画线）
+        if let source = redLinkSourceIndex, !latestTouchPositions.isEmpty {
+            var highlightIndices = Set<Int>()
+            for point in latestTouchPositions.values {
+                if let idx = indexAt(point: point), idx >= 0, idx < records.count, idx != source {
+                    highlightIndices.insert(idx)
+                }
+            }
+            if !highlightIndices.isEmpty {
+                context.saveGState()
+                let overlayColor = UIColor.systemBlue.withAlphaComponent(0.15).cgColor
+                for idx in highlightIndices {
+                    let rectToHighlight: CGRect
+                    if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
+                        rectToHighlight = anchoredPinnedRect(in: drawingBounds)
+                    } else {
                         let reversedIndex = records.count - 1 - idx
                         let y = drawingBounds.minY + edgePadding - contentOffset + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
                         rectToHighlight = CGRect(
