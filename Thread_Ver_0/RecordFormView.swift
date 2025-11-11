@@ -212,16 +212,16 @@ struct RecordFormView: View {
     private func handleConfirm() {
         Debugger.log("=== 开始处理Confirm按钮点击 ===")
         
-        // 检查是否选择了文件
-        Debugger.log("检查是否选择了文件...")
-        guard let filePath = Config.shared.selectedFilePath else {
-            Debugger.error("未选择文件")
-            alertTitle = "未选择文件"
-            alertMessage = "请先选择一个文件来保存记录"
+        // 检查是否选择了文件夹（改为基于文件夹下的默认文件保存）
+        Debugger.log("检查是否选择了文件夹...")
+        guard let folderPath = Config.shared.selectedFolderPath else {
+            Debugger.error("未选择文件夹")
+            alertTitle = "未选择文件夹"
+            alertMessage = "请先选择一个文件夹用于保存记录（将在该文件夹下的 defaultStore1.txt 中保存）"
             showingAlert = true
             return
         }
-        Debugger.success("文件已选择: \(filePath)")
+        Debugger.success("文件夹已选择: \(folderPath)")
         
         // 检查detail是否为空
         Debugger.log("检查detail内容...")
@@ -246,64 +246,53 @@ struct RecordFormView: View {
         Debugger.success("记录创建成功，UUID: \(record.uuid)")
         Debugger.success("记录时间: \(record.time)")
         
-        // 写入文件（双写：原文件 + defaultStore1.txt）
-        Debugger.log("调用RecordFileWriter.appendRecordToMultipleLocations...")
-        let result = RecordFileWriter.appendRecordToMultipleLocations(record, to: filePath)
-        let testDefaultResult = RecordFileWriter.testiOSDefaultWrite(record)
-        switch testDefaultResult {
-        case .success:
-            Debugger.success("=== 记录保存成功！===")
-        case .failure(let error):
-            Debugger.error("=== 记录保存失败！===")
-            Debugger.error("错误: \(error.localizedDescription)")
-        }
+        // 写入文件（仅写入：所选文件夹下的 defaultStore1.txt，使用 JSON 数组格式）
+        Debugger.log("调用 RecordFileWriter.appendRecordToFolderStore...")
+        let result = RecordFileWriter.appendRecordToFolderStore(record)
         
         switch result {
         case .success:
             Debugger.success("=== 记录保存成功！===")
             
-            // 验证文件内容
+            // 验证文件内容（读取文件夹下的 defaultStore1.txt 并展示记录总数）
             do {
-                // iOS: 使用bookmark获取URL
-                #if os(iOS)
-                guard let fileURL = Config.shared.getAccessibleFileURL() else {
-                    Debugger.error("验证时无法获取文件URL")
+                guard let folderURL = Config.shared.getAccessibleFolderURL() else {
+                    Debugger.error("验证时无法获取文件夹URL")
                     alertTitle = "保存成功"
-                    alertMessage = "记录已成功追加到文件\n路径: \(filePath)"
+                    alertMessage = "记录已成功追加到文件夹\n路径: \(folderPath)\n文件: defaultStore1.txt"
                     showingAlert = true
                     detailText = ""
                     selectedType = .cue
                     return
                 }
-                
-                // 开始访问安全作用域资源
-                let didStartAccessing = fileURL.startAccessingSecurityScopedResource()
+
+                // 开始访问安全作用域资源（文件夹）
+                let didStartAccessing = folderURL.startAccessingSecurityScopedResource()
                 defer {
                     if didStartAccessing {
-                        fileURL.stopAccessingSecurityScopedResource()
+                        folderURL.stopAccessingSecurityScopedResource()
                     }
                 }
-                #else
-                let fileURL = URL(fileURLWithPath: filePath)
-                #endif
-                
+
+                let fileURL = folderURL.appendingPathComponent("defaultStore1.txt")
                 let content = try String(contentsOf: fileURL, encoding: .utf8)
-                let lines = content.components(separatedBy: "\n").filter { !$0.isEmpty }
-                Debugger.log("📄 文件验证 - 总行数: \(lines.count)")
+                let data = content.data(using: .utf8) ?? Data()
+                let records = try JSONDecoder().decode([Record].self, from: data)
+                Debugger.log("📄 文件验证 - 记录数: \(records.count)")
                 Debugger.log("📄 文件验证 - 总字节数: \(content.count)")
-                Debugger.log("📄 文件验证 - 最后一行前缀: \(lines.last?.prefix(50) ?? "无")")
-                
+
                 alertTitle = "保存成功 ✅"
                 alertMessage = """
-                记录已成功追加到文件
-                路径: \(filePath)
-                当前共有 \(lines.count) 条记录
+                记录已成功追加到文件夹
+                路径: \(folderPath)
+                文件: defaultStore1.txt
+                当前共有 \(records.count) 条记录
                 文件大小: \(content.count) 字节
                 """
             } catch {
                 Debugger.error("验证文件时出错: \(error)")
                 alertTitle = "保存成功"
-                alertMessage = "记录已成功追加到文件\n路径: \(filePath)"
+                alertMessage = "记录已成功追加到文件夹\n路径: \(folderPath)\n文件: defaultStore1.txt"
             }
             
             showingAlert = true

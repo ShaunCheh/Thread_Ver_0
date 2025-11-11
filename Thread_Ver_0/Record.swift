@@ -117,8 +117,9 @@ class RecordFileWriter {
         return .success(())
     }
     
-    /// 追加记录到文件夹中的 defaultStore1.txt（JSON数组格式）
-    private static func appendRecordToFolderStore(_ record: Record) -> Result<Void, RecordError> {
+    /// 追加记录到已选择文件夹中的 defaultStore1.txt（JSON数组格式）
+    /// - Note: 原先为私有，现公开以允许在未选择具体文件时直接写入文件夹默认存储。
+    static func appendRecordToFolderStore(_ record: Record) -> Result<Void, RecordError> {
         guard let folderPath = Config.shared.selectedFolderPath else {
             Debugger.error("📁 未选择文件夹，跳过写入 defaultStore1.txt")
             return .failure(.writeFailed(NSError(domain: "RecordFileWriter", code: -10, userInfo: [NSLocalizedDescriptionKey: "未选择文件夹"])))
