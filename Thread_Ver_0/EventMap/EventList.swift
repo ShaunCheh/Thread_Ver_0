@@ -146,12 +146,12 @@ class CircleResponder: TouchResponder {
     
     func handleMove(touch: UITouch, in view: UIView) {
         let currentLocation = touch.location(in: view)
-        
-        Debugger.log("🎯 [圆圈持续响应] 索引: #\(circleIndex)")
-        Debugger.log("🎯    → 记录类型: \(record.type.rawValue)")
-        Debugger.log("🎯    → 记录内容: \(record.detail.prefix(20))...")
-        Debugger.log("🎯    → 初始位置: (\(String(format: "%.1f", initialLocation.x)), \(String(format: "%.1f", initialLocation.y)))")
-        Debugger.log("🎯    → 当前位置: (\(String(format: "%.1f", currentLocation.x)), \(String(format: "%.1f", currentLocation.y)))")
+        // 压缩单行输出（不显示记录类型与内容）
+        let dx = currentLocation.x - initialLocation.x
+        let dy = currentLocation.y - initialLocation.y
+        Debugger.log(
+            "🎯 圆圈移动 | 索引=#\(circleIndex) | 起点=(\(String(format: "%.1f", initialLocation.x)), \(String(format: "%.1f", initialLocation.y))) | 当前位置=(\(String(format: "%.1f", currentLocation.x)), \(String(format: "%.1f", currentLocation.y))) | Δ=(\(String(format: "%+.1f", dx)), \(String(format: "%+.1f", dy)))"
+        )
     }
     
     func handleEnd(touch: UITouch) {
@@ -180,16 +180,10 @@ class ScrollResponder: TouchResponder {
 
         let currentY = touch.location(in: view).y
         let deltaY = currentY - lastY
-        
+
         // 如果变化量为0，不处理
-        if deltaY == 0 {
-            return
-        }
-        
-        // 记录原始输入
-        let inputDirection = deltaY > 0 ? "向下↓" : "向上↑"
-        Debugger.log("📱 [触摸移动-滚动] 输入: \(inputDirection), deltaY=\(String(format: "%.1f", deltaY))")
-        
+        if deltaY == 0 { return }
+
         // 更新 contentOffset
         let oldOffset = scrollView.contentOffset
         scrollView.contentOffset -= deltaY * scrollView.scrollMultiplier
@@ -197,35 +191,24 @@ class ScrollResponder: TouchResponder {
 
         // 更新锚定状态：决定顶部/底部固定
         scrollView.updateAnchorPinning(oldOffset: oldOffset, newOffset: newOffset)
-        
-        // 输出滚动日志
+
+        // 压缩单行日志输出
+        let inputDirection = deltaY > 0 ? "向下↓" : "向上↑"
         if newOffset != oldOffset {
             let offsetChange = newOffset - oldOffset
-            let listMoveDirection = offsetChange > 0 ? "列表向上移动↑" : "列表向下移动↓"
-            let visibleContent = offsetChange > 0 ? "下方内容变可见" : "上方内容变可见"
-            
-            Debugger.log("📱   → contentOffset: \(String(format: "%.1f", oldOffset)) → \(String(format: "%.1f", newOffset)) (变化: \(String(format: "%+.1f", offsetChange)))")
-            Debugger.log("📱   → \(listMoveDirection), \(visibleContent)")
-            
-            // 计算并输出可见条目
+            let arrow = offsetChange > 0 ? "↑" : "↓"
             let visible = scrollView.calculateVisibleIndices()
-            if let first = visible.first, let last = visible.last {
-                let visibleCount = visible.indices.count
-                if visibleCount <= 5 {
-                    let indexList = visible.indices.map { "#\($0)" }.joined(separator: ", ")
-                    Debugger.log("📱   → 可见条目: [\(indexList)] (共\(visibleCount)个)")
-                } else {
-                    Debugger.log("📱   → 可见条目: #\(first) ~ #\(last) (共\(visibleCount)个)")
-                }
-            } else {
-                Debugger.log("📱   → 可见条目: 无")
-            }
+            let visibleSummary: String = {
+                if let first = visible.first, let last = visible.last {
+                    return "#\(first)~#\(last) (\(visible.indices.count))"
+                } else { return "无" }
+            }()
+            Debugger.log("📱 滚动 | \(inputDirection) Δy=\(String(format: "%.2f", deltaY)) | offset \(String(format: "%.1f", oldOffset))→\(String(format: "%.1f", newOffset)) (\(String(format: "%+.2f", offsetChange)) \(arrow)) | 可见: \(visibleSummary)")
         } else {
-            let boundary = oldOffset == 0 ? "顶部边界" : "底部边界"
-            Debugger.log("📱   → 已到达\(boundary)，contentOffset保持不变: \(String(format: "%.1f", oldOffset))")
+            let boundary = oldOffset == 0 ? "顶部" : "底部"
+            Debugger.log("📱 滚动 | \(inputDirection) Δy=\(String(format: "%.2f", deltaY)) | 到达\(boundary) offset=\(String(format: "%.1f", oldOffset))")
         }
-        
-        // 更新位置
+
         lastY = currentY
     }
 
@@ -256,8 +239,10 @@ class EventListDrawView: UIView {
         // 最近一次触发触感反馈的目标圆圈索引（防止在同一目标内重复触发）
         var lastHapticTargetIndex: Int? = nil
     }
-    /// 红色圆圈“连线模式”的源索引（点击红圈后进入该模式，行为类似圆圈连线，但不画线）
-    private var redLinkSourceIndex: Int? = nil
+    /// 统一的连线状态（红/绿模式）
+    private enum LinkingMode { case red, green }
+    private struct LinkingState { var mode: LinkingMode; var sourceIndex: Int; var greenTouchCount: Int }
+    private var linkingState: LinkingState? = nil
 
     /// 记录所有活动触点的最新位置（用于红圈模式下的浅蓝高亮）
     private var latestTouchPositions: [UITouch: CGPoint] = [:]
@@ -291,14 +276,13 @@ class EventListDrawView: UIView {
     // 滚动偏移量（向上滚动时增加）
     var contentOffset: CGFloat = 0 {
         didSet {
-            // 限制滚动范围：不能滚动到负值，也不能超出内容
             let maxOffset = max(0, calculateTotalHeight() - (customHeight ?? bounds.height))
             contentOffset = max(0, min(contentOffset, maxOffset))
-            
-            // 触发重绘
             setNeedsDisplay()
-            
-            Debugger.log("📱 滚动偏移: \(contentOffset), 最大偏移: \(maxOffset)")
+            // 仅在非主动滚动（没有 ScrollResponder）时输出单行偏移日志
+            if !hasActiveScrollResponder {
+                Debugger.log("📱 偏移更新 | offset=\(String(format: "%.1f", contentOffset)) / max=\(String(format: "%.1f", maxOffset))")
+            }
         }
     }
     
@@ -424,6 +408,16 @@ class EventListDrawView: UIView {
             if itemRect.minY > drawingBounds.maxY { break }
         }
         return nil
+    }
+
+    /// 清除指定行的锚定（若当前锚定即该行）
+    private func clearAnchoringFor(_ index: Int) {
+        if anchoredIndex == index {
+            anchoredIndex = nil
+            anchoredEdge = .none
+            setNeedsDisplay()
+            Debugger.log("📌 清除锚定行 (统一)")
+        }
     }
 
     /// 创建或更新连线状态
@@ -578,28 +572,35 @@ class EventListDrawView: UIView {
             
             // 优先检测红色圆圈
             if let redIndex = checkRedCircleTap(at: touchLocation) {
-                // 若已存在红圈连线模式，且点击的不是同一行，则忽略（不切换源行）
-                if let activeSource = redLinkSourceIndex, activeSource != redIndex {
-                    Debugger.log("🔴 [红圈点击] 已存在连线源 #\(activeSource)，忽略对 #\(redIndex) 的点击")
-                    class RedTapBlocker: TouchResponder { func handleMove(touch: UITouch, in view: UIView) {}; func handleEnd(touch: UITouch) {} }
-                    touchResponders[touch] = RedTapBlocker()
-                    continue
-                }
-
-                if redLinkSourceIndex == redIndex {
-                    // 再次点击同一红圈：切换为关闭红圈连线模式
-                    redLinkSourceIndex = nil
-                    // 退出连线模式的语义：始终清除该源行的锚定（与绿圈松手一致）
-                    if anchoredIndex == redIndex {
-                        anchoredIndex = nil
-                        anchoredEdge = .none
-                        setNeedsDisplay()
-                        Debugger.log("📌 清除锚定行 (红圈关闭，统一行为)")
+                // 明确打印：红色圆圈被点击
+                Debugger.log("🔴 [红圈点击] 行: #\(redIndex)")
+                if let ls = linkingState {
+                    switch ls.mode {
+                    case .red:
+                        if ls.sourceIndex == redIndex {
+                            // 再次点击同一红圈：退出红模式
+                            linkingState = nil
+                            clearAnchoringFor(redIndex)
+                            Debugger.log("🔴 [红圈点击] 退出连线模式: #\(redIndex)")
+                            Debugger.log("🔵 [蓝高亮恢复] 行: #\(redIndex) (红圈模式)")
+                            setNeedsDisplay()
+                        } else {
+                            // 忽略其他行
+                            Debugger.log("🔴 [红圈点击] 已存在连线源 #\(ls.sourceIndex)，忽略对 #\(redIndex) 的点击")
+                            class RedTapBlocker: TouchResponder { func handleMove(touch: UITouch, in view: UIView) {}; func handleEnd(touch: UITouch) {} }
+                            touchResponders[touch] = RedTapBlocker()
+                            continue
+                        }
+                    case .green:
+                        // 绿模式中不响应红圈切换
+                        Debugger.log("🔴 [红圈点击] 忽略（绿模式活动中），tap=#\(redIndex)")
+                        class RedTapBlocker: TouchResponder { func handleMove(touch: UITouch, in view: UIView) {}; func handleEnd(touch: UITouch) {} }
+                        touchResponders[touch] = RedTapBlocker()
+                        continue
                     }
-                    Debugger.log("🔴 [红圈点击] 退出连线模式: #\(redIndex)")
                 } else {
-                    // 激活红圈连线模式
-                    redLinkSourceIndex = redIndex
+                    // 激活红模式
+                    linkingState = LinkingState(mode: .red, sourceIndex: redIndex, greenTouchCount: 0)
                     // 设定锚定：与绿圈逻辑一致，滚动时可贴靠
                     anchoredIndex = redIndex
                     anchoredEdge = .none
@@ -628,6 +629,25 @@ class EventListDrawView: UIView {
                 )
                 touchResponders[touch] = responder
                 createLineState(for: touch, circleIndex: tappedIndex, point: touchLocation)
+
+                // 明确打印：绿色圆圈被点击
+                Debugger.log("🟢 [绿圈点击] 行: #\(tappedIndex)")
+
+                // 统一状态：若处于红模式，开始绿模式时自动退出红模式
+                if let ls = linkingState, ls.mode == .red {
+                    Debugger.log("🟢 [绿圈开始] 自动退出红模式 src=#\(ls.sourceIndex)")
+                    clearAnchoringFor(ls.sourceIndex)
+                    linkingState = nil
+                }
+                if linkingState == nil {
+                    linkingState = LinkingState(mode: .green, sourceIndex: tappedIndex, greenTouchCount: 1)
+                } else if var ls = linkingState {
+                    // 已在绿模式：增加触点计数（保持 sourceIndex 不变，策略可调整）
+                    ls.mode = .green
+                    ls.greenTouchCount += 1
+                    linkingState = ls
+                }
+                setNeedsDisplay()
 
                 // 如果目前没有锚定项，则将当前圆圈对应的行设为锚定目标
                 if anchoredIndex == nil {
@@ -706,8 +726,22 @@ class EventListDrawView: UIView {
             }
             
             responder.handleEnd(touch: touch)
-            if responder is CircleResponder {
+            if let circleResponder = responder as? CircleResponder {
+                // 明确打印：绿色圆圈松开
+                Debugger.log("🟢 [绿圈松开] 行: #\(circleResponder.circleIndex)")
                 removeLineState(for: touch)
+                // 统一状态：减少绿模式触点计数，归零则清除状态与锚定
+                if var ls = linkingState, ls.mode == .green {
+                    ls.greenTouchCount = max(0, ls.greenTouchCount - 1)
+                    if ls.greenTouchCount == 0 {
+                        Debugger.log("🔵 [蓝高亮恢复] 行: #\(ls.sourceIndex) (绿圈模式)")
+                        clearAnchoringFor(ls.sourceIndex)
+                        linkingState = nil
+                        setNeedsDisplay()
+                    } else {
+                        linkingState = ls
+                    }
+                }
             }
             touchResponders.removeValue(forKey: touch)
 
@@ -748,6 +782,18 @@ class EventListDrawView: UIView {
             responder.handleCancel(touch: touch)
             if responder is CircleResponder {
                 removeLineState(for: touch)
+                // 统一状态：取消同 touchesEnded 的处理
+                if var ls = linkingState, ls.mode == .green {
+                    ls.greenTouchCount = max(0, ls.greenTouchCount - 1)
+                    if ls.greenTouchCount == 0 {
+                        Debugger.log("🔵 [蓝高亮恢复] 行: #\(ls.sourceIndex) (绿圈模式-取消)")
+                        clearAnchoringFor(ls.sourceIndex)
+                        linkingState = nil
+                        setNeedsDisplay()
+                    } else {
+                        linkingState = ls
+                    }
+                }
             }
             touchResponders.removeValue(forKey: touch)
 
@@ -1054,42 +1100,16 @@ class EventListDrawView: UIView {
             }
         }
 
-        // 高亮A-源：绿色圆圈拖拽时，源行也用与红圈模式相同的浅蓝色覆盖（可有多个源行，多指场景）
-        if !circleLineStates.isEmpty {
-            let sourceIndices = Set(circleLineStates.values.map { $0.circleIndex }.filter { $0 >= 0 && $0 < records.count })
-            if !sourceIndices.isEmpty {
-                context.saveGState()
-                let overlayColor = UIColor.systemBlue.withAlphaComponent(0.15).cgColor
-                for idx in sourceIndices {
-                    let rectToHighlight: CGRect
-                    if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
-                        rectToHighlight = anchoredPinnedRect(in: drawingBounds)
-                    } else {
-                        let reversedIndex = records.count - 1 - idx
-                        let y = drawingBounds.minY + edgePadding - contentOffset + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
-                        rectToHighlight = CGRect(
-                            x: drawingBounds.minX + 12,
-                            y: y,
-                            width: drawingBounds.width - 24,
-                            height: EventEntity.itemHeight
-                        )
-                    }
-                    context.setFillColor(overlayColor)
-                    context.fill(rectToHighlight)
-                }
-                context.restoreGState()
-            }
-        }
-
-        // 高亮B：红圈连线模式下，源行用浅蓝色覆盖（不画线）
-        if let source = redLinkSourceIndex, source >= 0, source < records.count {
+        // 统一蓝色高亮：仅根据 linkingState.sourceIndex 绘制
+        if let ls = linkingState, ls.sourceIndex >= 0, ls.sourceIndex < records.count {
             context.saveGState()
             let overlayColor = UIColor.systemBlue.withAlphaComponent(0.15).cgColor
+            let idx = ls.sourceIndex
             let rectToHighlight: CGRect
-            if let aIndex = anchoredIndex, aIndex == source, anchoredEdge != .none {
+            if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
                 rectToHighlight = anchoredPinnedRect(in: drawingBounds)
             } else {
-                let reversedIndex = records.count - 1 - source
+                let reversedIndex = records.count - 1 - idx
                 let y = drawingBounds.minY + edgePadding - contentOffset + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
                 rectToHighlight = CGRect(
                     x: drawingBounds.minX + 12,
