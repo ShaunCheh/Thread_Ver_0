@@ -231,8 +231,10 @@ class EventListDrawView: UIView {
     private enum AnchorEdge { case none, top, bottom }
     private var anchoredIndex: Int? = nil
     private var anchoredEdge: AnchorEdge = .none
-    // 多行顶部堆叠（同侧悬浮）支持：被选中的多行可在顶部按索引升序堆叠
+    // 多行顶部堆叠（同侧悬浮）支持：被选中的多行可在顶部按“抵达顺序”堆叠
     private var pinnedTopIndices: [Int] = []
+    // 多行底部堆叠（同侧悬浮）支持：被选中的多行可在底部按“抵达顺序”堆叠
+    private var pinnedBottomIndices: [Int] = []
     private let edgePadding: CGFloat = 12
 
     private struct CircleLineState {
@@ -286,8 +288,9 @@ class EventListDrawView: UIView {
         didSet {
             let maxOffset = max(0, calculateTotalHeight() - (customHeight ?? bounds.height))
             contentOffset = max(0, min(contentOffset, maxOffset))
-            // 滚动期间动态更新顶部堆叠集合
+            // 滚动期间动态更新顶部/底部堆叠集合
             pinnedTopIndices = computePinnedTopCandidates()
+            pinnedBottomIndices = computePinnedBottomCandidates()
             setNeedsDisplay()
             // 仅在非主动滚动（没有 ScrollResponder）时输出单行偏移日志
             if !hasActiveScrollResponder {
@@ -313,7 +316,7 @@ class EventListDrawView: UIView {
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
         
-        // 优先检测：若存在顶部堆叠或单锚并贴边，使用固定 rect 的绿圈命中
+        // 优先检测：若存在顶部/底部堆叠或单锚并贴边，使用固定 rect 的绿圈命中
         do {
             let circleRadius: CGFloat = 12
             if !pinnedTopIndices.isEmpty {
@@ -325,7 +328,18 @@ class EventListDrawView: UIView {
                     let dy = point.y - circleCenterY
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
                 }
-            } else if let aIndex = anchoredIndex, anchoredEdge != .none {
+            }
+            if !pinnedBottomIndices.isEmpty {
+                for (stackIdx, aIndex) in pinnedBottomIndices.enumerated() {
+                    let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackIdx)
+                    let circleCenterX = pinnedRect.maxX - circleRadius - 8
+                    let circleCenterY = pinnedRect.midY
+                    let dx = point.x - circleCenterX
+                    let dy = point.y - circleCenterY
+                    if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+                }
+            }
+            if let aIndex = anchoredIndex, anchoredEdge != .none {
                 let pinnedRect = anchoredPinnedRect(in: drawingBounds)
                 let circleCenterX = pinnedRect.maxX - circleRadius - 8
                 let circleCenterY = pinnedRect.midY
@@ -346,6 +360,16 @@ class EventListDrawView: UIView {
                 height: EventEntity.itemHeight
             )
             
+            // 如果该项处于顶部/底部堆叠或单锚固定状态，则已在上面检测，避免重复
+            let originalIndex = records.count - 1 - index
+            if pinnedTopIndices.contains(originalIndex)
+                || pinnedBottomIndices.contains(originalIndex)
+                || (anchoredIndex == originalIndex && anchoredEdge != .none) {
+                yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
+                if itemRect.minY > drawingBounds.maxY { break }
+                continue
+            }
+            
             // 计算圆圈中心位置
             let circleCenterX = itemRect.maxX - circleRadius - 8
             let circleCenterY = itemRect.midY
@@ -354,7 +378,6 @@ class EventListDrawView: UIView {
             let distance = sqrt(pow(point.x - circleCenterX, 2) + pow(point.y - circleCenterY, 2))
             if distance <= circleRadius {
                 // 计算原始索引
-                let originalIndex = records.count - 1 - index
                 return originalIndex
             }
             
@@ -375,7 +398,7 @@ class EventListDrawView: UIView {
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
 
-        // 优先检测：若存在顶部堆叠或单锚并贴边，使用固定 rect 的红圈命中
+        // 优先检测：若存在顶部/底部堆叠或单锚并贴边，使用固定 rect 的红圈命中
         do {
             let circleRadius: CGFloat = 12
             let spacing: CGFloat = 8
@@ -390,7 +413,20 @@ class EventListDrawView: UIView {
                     let dy = point.y - redCenterY
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
                 }
-            } else if let aIndex = anchoredIndex, anchoredEdge != .none {
+            }
+            if !pinnedBottomIndices.isEmpty {
+                for (stackIdx, aIndex) in pinnedBottomIndices.enumerated() {
+                    let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackIdx)
+                    let greenCenterX = pinnedRect.maxX - circleRadius - 8
+                    let greenCenterY = pinnedRect.midY
+                    let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+                    let redCenterY = greenCenterY
+                    let dx = point.x - redCenterX
+                    let dy = point.y - redCenterY
+                    if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+                }
+            }
+            if let aIndex = anchoredIndex, anchoredEdge != .none {
                 let pinnedRect = anchoredPinnedRect(in: drawingBounds)
                 let greenCenterX = pinnedRect.maxX - circleRadius - 8
                 let greenCenterY = pinnedRect.midY
@@ -414,6 +450,16 @@ class EventListDrawView: UIView {
                 height: EventEntity.itemHeight
             )
 
+            // 如果该项处于顶部/底部堆叠或单锚固定状态，则已在上面检测，避免重复
+            let originalIndex = records.count - 1 - index
+            if pinnedTopIndices.contains(originalIndex)
+                || pinnedBottomIndices.contains(originalIndex)
+                || (anchoredIndex == originalIndex && anchoredEdge != .none) {
+                yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
+                if itemRect.minY > drawingBounds.maxY { break }
+                continue
+            }
+
             // 绿圈中心（用于计算红圈中心）
             let greenCenterX = itemRect.maxX - circleRadius - 8
             let greenCenterY = itemRect.midY
@@ -426,7 +472,6 @@ class EventListDrawView: UIView {
             let dx = point.x - redCenterX
             let dy = point.y - redCenterY
             if (dx * dx + dy * dy) <= circleRadius * circleRadius {
-                let originalIndex = records.count - 1 - index
                 return originalIndex
             }
 
@@ -506,13 +551,14 @@ class EventListDrawView: UIView {
             Debugger.log("📌 锚定清除 (栈空) 原因: \(reason)")
         }
 
-        // 计算顶部堆叠集合
+        // 计算顶部/底部堆叠集合
         pinnedTopIndices = computePinnedTopCandidates()
+        pinnedBottomIndices = computePinnedBottomCandidates()
         setNeedsDisplay()
     }
 
     /// 计算应当堆叠在顶部的索引（多选，按到达顺序）
-    /// 当被选中行的自然矩形脱离可见区域（上或下）时，将其加入顶部堆叠；
+    /// 当被选中行的自然矩形越过上边界时，将其加入顶部堆叠；
     /// 排序规则：保持既有顺序（仍在堆叠集合中的项不变），新进入的项按“内容坐标的 minY 升序”追加，
     /// 以近似“先抵达边界的先显示、后抵达的紧随其下”的效果。
     private func computePinnedTopCandidates() -> [Int] {
@@ -520,7 +566,6 @@ class EventListDrawView: UIView {
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
         let topY = drawingBounds.minY + edgePadding
-        let bottomY = drawingBounds.maxY - edgePadding
         
         // 收集当前应堆叠的候选（记录 minY 作为相对先后判据）
         var candidates: [(idx: Int, minY: CGFloat)] = []
@@ -530,7 +575,7 @@ class EventListDrawView: UIView {
             let itemMinY = drawingBounds.minY + edgePadding - contentOffset
                 + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
             let itemMaxY = itemMinY + EventEntity.itemHeight
-            if itemMaxY < topY || itemMinY > bottomY {
+            if itemMaxY < topY {
                 candidates.append((idx: idx, minY: itemMinY))
             }
         }
@@ -545,6 +590,41 @@ class EventListDrawView: UIView {
         let appended = candidates
             .filter { !existingSet.contains($0.idx) }
             .sorted { $0.minY < $1.minY }
+            .map { $0.idx }
+        ordered.append(contentsOf: appended)
+        return ordered
+    }
+    
+    /// 计算应当堆叠在底部的索引（多选，按到达顺序）
+    /// 当被选中行的自然矩形越过下边界时，将其加入底部堆叠；
+    /// 排序规则：保持既有顺序（仍在堆叠集合中的项不变），新进入的项按“内容坐标的 minY 降序”追加，
+    /// 以近似“先抵达底部边界者更靠近底部”的效果。
+    private func computePinnedBottomCandidates() -> [Int] {
+        guard !selectedIndices.isEmpty else { return [] }
+        let drawingHeight = customHeight ?? bounds.height
+        let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
+        let bottomY = drawingBounds.maxY - edgePadding
+        
+        var candidates: [(idx: Int, minY: CGFloat)] = []
+        candidates.reserveCapacity(selectedIndices.count)
+        for idx in selectedIndices {
+            let reversedIndex = records.count - 1 - idx
+            let itemMinY = drawingBounds.minY + edgePadding - contentOffset
+                + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+            let itemMaxY = itemMinY + EventEntity.itemHeight
+            if itemMaxY > bottomY {
+                candidates.append((idx: idx, minY: itemMinY))
+            }
+        }
+        if candidates.isEmpty { return [] }
+        
+        let candidateSet = Set(candidates.map { $0.idx })
+        var ordered: [Int] = pinnedBottomIndices.filter { candidateSet.contains($0) }
+        let existingSet = Set(ordered)
+        
+        let appended = candidates
+            .filter { !existingSet.contains($0.idx) }
+            .sorted { $0.minY > $1.minY } // 更靠近底部者（minY 大）优先
             .map { $0.idx }
         ordered.append(contentsOf: appended)
         return ordered
@@ -599,6 +679,13 @@ class EventListDrawView: UIView {
                 if itemRect.contains(point) { return idx }
             }
         }
+        // 底部堆叠命中
+        if !pinnedBottomIndices.isEmpty {
+            for (stackIdx, idx) in pinnedBottomIndices.enumerated() {
+                let itemRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackIdx)
+                if itemRect.contains(point) { return idx }
+            }
+        }
 
         var yOffset: CGFloat = edgePadding - contentOffset
         for (reversedIndex, _) in records.reversed().enumerated() {
@@ -624,6 +711,14 @@ class EventListDrawView: UIView {
         // 顶部堆叠位置优先
         if let stackPos = pinnedTopIndices.firstIndex(of: index) {
             let pinnedRect = anchoredPinnedRect(in: drawingBounds, stackOffset: stackPos)
+            let circleRadius: CGFloat = 12
+            let circleCenterX = pinnedRect.maxX - circleRadius - 8
+            let circleCenterY = pinnedRect.midY
+            return CGPoint(x: circleCenterX, y: circleCenterY)
+        }
+        // 底部堆叠位置
+        if let stackPosB = pinnedBottomIndices.firstIndex(of: index) {
+            let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackPosB)
             let circleRadius: CGFloat = 12
             let circleCenterX = pinnedRect.maxX - circleRadius - 8
             let circleCenterY = pinnedRect.midY
@@ -673,7 +768,19 @@ class EventListDrawView: UIView {
                 let dy = point.y - center.y
                 if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
             }
-        } else if let aIndex = anchoredIndex, anchoredEdge != .none {
+        }
+        // 2) 底部堆叠检测
+        if !pinnedBottomIndices.isEmpty {
+            for (stackIdx, aIndex) in pinnedBottomIndices.enumerated() {
+                let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackIdx)
+                let center = CGPoint(x: pinnedRect.maxX - circleRadius - 8, y: pinnedRect.midY)
+                let dx = point.x - center.x
+                let dy = point.y - center.y
+                if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+            }
+        }
+        // 3) 单锚贴边
+        if let aIndex = anchoredIndex, anchoredEdge != .none {
             let pinnedRect = anchoredPinnedRect(in: drawingBounds)
             let center = CGPoint(x: pinnedRect.maxX - circleRadius - 8, y: pinnedRect.midY)
             let dx = point.x - center.x
@@ -681,7 +788,7 @@ class EventListDrawView: UIView {
             if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
         }
 
-        // 2) 常规（非固定）位置的圆圈命中检测（倒序显示，需转换索引）
+        // 4) 常规（非固定）位置的圆圈命中检测（倒序显示，需转换索引）
         var yOffset: CGFloat = edgePadding - contentOffset
         for (reversedIndex, _) in records.reversed().enumerated() {
             let itemRect = CGRect(
@@ -693,7 +800,9 @@ class EventListDrawView: UIView {
 
             // 如果该项处于顶部堆叠或单锚固定状态，则已在上面检测，避免重复
             let originalIndex = records.count - 1 - reversedIndex
-            if pinnedTopIndices.contains(originalIndex) || (anchoredIndex == originalIndex && anchoredEdge != .none) {
+            if pinnedTopIndices.contains(originalIndex)
+                || pinnedBottomIndices.contains(originalIndex)
+                || (anchoredIndex == originalIndex && anchoredEdge != .none) {
                 yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
                 if itemRect.minY > drawingBounds.maxY { break }
                 continue
@@ -1025,11 +1134,21 @@ class EventListDrawView: UIView {
                 return baseTopEdge
             }
         }()
+        // 动态下边界：若底部已有堆叠悬浮（红选），以上方第一个槽位的底边作为新的“下边界”
+        let baseBottomEdge = drawingBounds.maxY - edgePadding
+        let bottomEdge: CGFloat = {
+            if !pinnedBottomIndices.isEmpty {
+                let aboveBottomStackRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: pinnedBottomIndices.count)
+                return aboveBottomStackRect.maxY
+            } else {
+                return baseBottomEdge
+            }
+        }()
         
         // 到达边缘则固定；在可见区域内部则不固定
         if itemMinY < topEdge { // 将要越过“动态上边缘”（若有堆叠则为堆叠底边）
             anchoredEdge = .top
-        } else if itemMaxY > drawingBounds.maxY - edgePadding { // 将要越过下边缘（含底部内边距）
+        } else if itemMaxY > bottomEdge { // 将要越过“动态下边缘”
             anchoredEdge = .bottom
         } else {
             anchoredEdge = .none
@@ -1051,7 +1170,12 @@ class EventListDrawView: UIView {
                 pinnedMinY = drawingBounds.minY + edgePadding
             }
         case .bottom:
-            pinnedMinY = drawingBounds.maxY - edgePadding - EventEntity.itemHeight
+            // 若底部已有堆叠悬浮，则将单锚（绿圈）放置在堆叠之上的第一个槽位，避免与堆叠重叠
+            if !pinnedBottomIndices.isEmpty {
+                pinnedMinY = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: pinnedBottomIndices.count).minY
+            } else {
+                pinnedMinY = drawingBounds.maxY - edgePadding - EventEntity.itemHeight
+            }
         case .none:
             // 不应调用；提供一个合理默认值
             pinnedMinY = drawingBounds.minY + edgePadding
@@ -1066,6 +1190,17 @@ class EventListDrawView: UIView {
     /// 顶部堆叠位置的绘制 rect（按 stackOffset 0,1,2... 逐条向下堆叠）
     private func anchoredPinnedRect(in drawingBounds: CGRect, stackOffset: Int) -> CGRect {
         let pinnedMinY = drawingBounds.minY + edgePadding + CGFloat(stackOffset) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+        return CGRect(
+            x: drawingBounds.minX + 12,
+            y: pinnedMinY,
+            width: drawingBounds.width - 24,
+            height: EventEntity.itemHeight
+        )
+    }
+    /// 底部堆叠位置的绘制 rect（按 stackOffset 0,1,2... 自底向上堆叠）
+    private func anchoredPinnedRectBottom(in drawingBounds: CGRect, stackOffset: Int) -> CGRect {
+        let pinnedMinY = drawingBounds.maxY - edgePadding - EventEntity.itemHeight
+            - CGFloat(stackOffset) * (EventEntity.itemHeight + EventEntity.itemSpacing)
         return CGRect(
             x: drawingBounds.minX + 12,
             y: pinnedMinY,
@@ -1112,7 +1247,9 @@ class EventListDrawView: UIView {
             
             // 如果该项为当前锚定且处于固定状态，或在顶部堆叠集合中，跳过随内容的绘制（稍后以悬浮方式绘制）
             let originalIndex = records.count - 1 - index
-            if (anchoredEdge != .none && anchoredIndex == originalIndex) || pinnedTopIndices.contains(originalIndex) {
+            if (anchoredEdge != .none && anchoredIndex == originalIndex)
+                || pinnedTopIndices.contains(originalIndex)
+                || pinnedBottomIndices.contains(originalIndex) {
                 yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
                 continue
             }
@@ -1166,7 +1303,7 @@ class EventListDrawView: UIView {
             }
         }
 
-        // 顶部堆叠：将多条被选中且离开可见区的行，按索引升序在顶部依次悬浮绘制
+        // 顶部堆叠：将多条被选中且离开可见区的行，按抵达顺序在顶部依次悬浮绘制
         if !pinnedTopIndices.isEmpty {
             for (stackIdx, idx) in pinnedTopIndices.enumerated() {
                 guard idx >= 0, idx < records.count else { continue }
@@ -1201,8 +1338,43 @@ class EventListDrawView: UIView {
             }
         }
 
+        // 底部堆叠：将多条被选中且离开可见区的行，按抵达顺序在底部自下而上悬浮绘制
+        if !pinnedBottomIndices.isEmpty {
+            for (stackIdx, idx) in pinnedBottomIndices.enumerated() {
+                guard idx >= 0, idx < records.count else { continue }
+                let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackIdx)
+                let record = records[idx]
+                EventEntity.draw(record: record, in: pinnedRect, context: context)
+
+                // 绿色圆形
+                let circleRadius: CGFloat = 12
+                let circleCenterX = pinnedRect.maxX - circleRadius - 8
+                let circleCenterY = pinnedRect.midY
+                let circleRect = CGRect(
+                    x: circleCenterX - circleRadius,
+                    y: circleCenterY - circleRadius,
+                    width: circleRadius * 2,
+                    height: circleRadius * 2
+                )
+                context.setFillColor(UIColor.green.cgColor)
+                context.fillEllipse(in: circleRect)
+
+                // 红色圆形（位于绿圈左侧）
+                let spacing: CGFloat = 8
+                let redCenterX = circleCenterX - (2 * circleRadius + spacing)
+                let redCircleRect = CGRect(
+                    x: redCenterX - circleRadius,
+                    y: circleCenterY - circleRadius,
+                    width: circleRadius * 2,
+                    height: circleRadius * 2
+                )
+                context.setFillColor(UIColor.red.cgColor)
+                context.fillEllipse(in: redCircleRect)
+            }
+        }
+
         // 若存在单锚并需要固定，悬浮绘制该行（与顶部堆叠不重复）
-        if let aIndex = anchoredIndex, anchoredEdge != .none, aIndex >= 0, aIndex < records.count, !pinnedTopIndices.contains(aIndex) {
+        if let aIndex = anchoredIndex, anchoredEdge != .none, aIndex >= 0, aIndex < records.count, !pinnedTopIndices.contains(aIndex), !pinnedBottomIndices.contains(aIndex) {
             let pinnedRect = anchoredPinnedRect(in: drawingBounds)
             let record = records[aIndex]
             EventEntity.draw(record: record, in: pinnedRect, context: context)
@@ -1265,6 +1437,8 @@ class EventListDrawView: UIView {
                     let rectToHighlight: CGRect
                     if let stackPos = pinnedTopIndices.firstIndex(of: idx) {
                         rectToHighlight = anchoredPinnedRect(in: drawingBounds, stackOffset: stackPos)
+                    } else if let stackPosB = pinnedBottomIndices.firstIndex(of: idx) {
+                        rectToHighlight = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackPosB)
                     } else if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
                         rectToHighlight = anchoredPinnedRect(in: drawingBounds)
                     } else {
@@ -1293,6 +1467,8 @@ class EventListDrawView: UIView {
                 let rectToHighlight: CGRect
                 if let stackPos = pinnedTopIndices.firstIndex(of: idx) {
                     rectToHighlight = anchoredPinnedRect(in: drawingBounds, stackOffset: stackPos)
+                } else if let stackPosB = pinnedBottomIndices.firstIndex(of: idx) {
+                    rectToHighlight = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackPosB)
                 } else if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
                     rectToHighlight = anchoredPinnedRect(in: drawingBounds)
                 } else {
@@ -1319,6 +1495,8 @@ class EventListDrawView: UIView {
             let rectToHighlight: CGRect
             if let stackPos = pinnedTopIndices.firstIndex(of: idx) {
                 rectToHighlight = anchoredPinnedRect(in: drawingBounds, stackOffset: stackPos)
+            } else if let stackPosB = pinnedBottomIndices.firstIndex(of: idx) {
+                rectToHighlight = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackPosB)
             } else if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
                 rectToHighlight = anchoredPinnedRect(in: drawingBounds)
             } else {
