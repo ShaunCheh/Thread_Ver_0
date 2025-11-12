@@ -311,7 +311,7 @@ struct RecordFormView: View {
                 alertTitle = "保存成功 ✅"
                 alertMessage = """
                 记录已成功追加到文件夹
-                路径: \(folderPath)
+                路径: \(folderPath) 
                 文件: defaultStore1.txt
                 当前共有 \(records.count) 条记录
                 文件大小: \(content.count) 字节

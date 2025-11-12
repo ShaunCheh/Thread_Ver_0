@@ -245,6 +245,10 @@ class EventListDrawView: UIView {
     private var linkingState: LinkingState? = nil
     /// 红圈“被选中状态”的源索引（蓝色高亮）
     private var selectedIndex: Int? = nil
+    /// 锚定需求栈：选中先入栈，连线后入栈；结束连线或取消选中时出栈
+    private enum AnchorLayerType { case selected, linking }
+    private struct AnchorLayer { let type: AnchorLayerType; let index: Int }
+    private var anchorStack: [AnchorLayer] = []
 
     /// 记录所有活动触点的最新位置（用于红圈模式下的浅蓝高亮）
     private var latestTouchPositions: [UITouch: CGPoint] = [:]
@@ -413,38 +417,70 @@ class EventListDrawView: UIView {
     }
 
     /// 根据当前状态（优先连线，其次被选中）刷新锚定行
-    private func refreshAnchoring() {
+    // MARK: - Anchor Stack Helpers
+    private func pushSelected(_ index: Int) {
+        // 移除旧的 selected 层（如果存在并指向不同索引）
+        anchorStack.removeAll { $0.type == .selected }
+        anchorStack.append(AnchorLayer(type: .selected, index: index))
+        updateAnchoringFromStack(reason: "选中入栈")
+    }
+    private func popSelected(_ index: Int) {
+        // 只移除匹配索引的 selected 层
+        let before = anchorStack
+        anchorStack.removeAll { $0.type == .selected && $0.index == index }
+        if before.count != anchorStack.count {
+            logAnchorStack(tag: "选中出栈")
+            updateAnchoringFromStack(reason: "选中出栈")
+        }
+    }
+    private func pushLinking(_ index: Int) {
+        // 连线层可能与 selected 同索引；直接追加
+        anchorStack.append(AnchorLayer(type: .linking, index: index))
+        updateAnchoringFromStack(reason: "连线入栈")
+    }
+    private func popLinking(_ index: Int) {
+        let before = anchorStack
+        // 移除最顶层的 linking 层（从后往前找第一个 linking 对应 index）
+        if let lastIdx = anchorStack.lastIndex(where: { $0.type == .linking && $0.index == index }) {
+            anchorStack.remove(at: lastIdx)
+        }
+        if before.count != anchorStack.count {
+            logAnchorStack(tag: "连线出栈")
+            updateAnchoringFromStack(reason: "连线出栈")
+        }
+    }
+    /// 调试：打印当前锚定栈内容（自底向顶）
+    private func logAnchorStack(tag: String) {
+        if anchorStack.isEmpty {
+            Debugger.log("🧱 [锚定栈] \(tag): <empty>")
+            return
+        }
+        let items = anchorStack.enumerated().map { (i, layer) -> String in
+            let t = (layer.type == .linking) ? "linking" : "selected"
+            return "#\(i): (\(t), idx=\(layer.index))"
+        }.joined(separator: " | ")
+        Debugger.log("🧱 [锚定栈] \(tag): \(items)")
+    }
+    private func updateAnchoringFromStack(reason: String) {
         let prevIndex = anchoredIndex
         let prevEdge = anchoredEdge
-
-        // 目标优先级：连线源 > 被选中
-        let targetIndex: Int? = {
-            if let ls = linkingState, ls.mode == .green { return ls.sourceIndex }
-            if let s = selectedIndex { return s }
-            return nil
-        }()
-
-        if let target = targetIndex {
-            anchoredIndex = target
-            // 若目标与之前相同，则保留原有固定边缘（避免状态切换导致悬浮丢失）
-            if prevIndex == target {
+        let top = anchorStack.last
+        if let layer = top {
+            anchoredIndex = layer.index
+            if prevIndex == layer.index {
+                // 保留 edge（悬浮状态）
                 anchoredEdge = prevEdge
-                if anchoredEdge != .none {
-                    Debugger.log("📌 保留锚定(未变更) idx=#\(target) edge=\(anchoredEdge == .top ? "top" : "bottom")")
-                } else {
-                    Debugger.log("📌 设定锚定行(维持) idx=#\(target) edge=none")
-                }
+                Debugger.log("📌 锚定保持 idx=#\(layer.index) edge=\(anchoredEdge == .none ? "none" : (anchoredEdge == .top ? "top" : "bottom")) 原因: \(reason)")
             } else {
                 anchoredEdge = .none
-                let tag = (linkingState != nil) ? "连线" : "被选中"
-                Debugger.log("📌 设定锚定行(\(tag)) idx=#\(target) edge=none")
+                let tag = layer.type == .linking ? "连线" : "选中"
+                Debugger.log("📌 锚定切换 idx=#\(layer.index) edge=none 类型: \(tag) 原因: \(reason)")
             }
         } else {
-            if anchoredIndex != nil { Debugger.log("📌 清除锚定行(无状态)") }
             anchoredIndex = nil
             anchoredEdge = .none
+            Debugger.log("📌 锚定清除 (栈空) 原因: \(reason)")
         }
-
         setNeedsDisplay()
     }
 
@@ -604,7 +640,7 @@ class EventListDrawView: UIView {
                 Debugger.log("🔴 [红圈点击] 行: #\(redIndex)")
                 // 若正在连线状态，红圈点击忽略，避免状态冲突
                 if let ls = linkingState, ls.mode == .green {
-                    Debugger.log("🔴 [红圈点击] 忽略（连线状态活动中），tap=#\(redIndex)")
+                    Debugger.log("🔴 [红圈点击] 忽略（连线活动中），tap=#\(redIndex)")
                     class RedTapBlocker: TouchResponder { func handleMove(touch: UITouch, in view: UIView) {}; func handleEnd(touch: UITouch) {} }
                     touchResponders[touch] = RedTapBlocker()
                     continue
@@ -613,13 +649,15 @@ class EventListDrawView: UIView {
                 if selectedIndex == redIndex {
                     // 取消被选中状态
                     selectedIndex = nil
+                    popSelected(redIndex)
                     Debugger.log("🔴 [红圈点击] 离开被选中: #\(redIndex)")
                 } else {
                     // 进入被选中状态
                     selectedIndex = redIndex
+                    pushSelected(redIndex)
                     Debugger.success("🔴 [红圈点击] 进入被选中: #\(redIndex)")
                 }
-                refreshAnchoring()
+                // 已通过栈处理锚定
 
                 // 吃掉本次触摸，避免触发滚动
                 class RedTapResponder: TouchResponder {
@@ -647,11 +685,12 @@ class EventListDrawView: UIView {
 
                 if linkingState == nil {
                     linkingState = LinkingState(mode: .green, sourceIndex: tappedIndex, greenTouchCount: 1)
+                    pushLinking(tappedIndex)
                 } else if var ls = linkingState {
                     ls.greenTouchCount += 1
                     linkingState = ls
+                    // 若新触点与当前 sourceIndex 不同，可选：更新 sourceIndex；目前保持
                 }
-                refreshAnchoring()
 
                 // 如果目前没有锚定项，则将当前圆圈对应的行设为锚定目标
                 if anchoredIndex == nil {
@@ -739,8 +778,8 @@ class EventListDrawView: UIView {
                     ls.greenTouchCount = max(0, ls.greenTouchCount - 1)
                     if ls.greenTouchCount == 0 {
                         Debugger.log("� [连线结束] 源: #\(ls.sourceIndex)")
+                        popLinking(ls.sourceIndex)
                         linkingState = nil
-                        refreshAnchoring()
                     } else {
                         linkingState = ls
                     }
@@ -790,8 +829,8 @@ class EventListDrawView: UIView {
                     ls.greenTouchCount = max(0, ls.greenTouchCount - 1)
                     if ls.greenTouchCount == 0 {
                         Debugger.log("� [连线取消] 源: #\(ls.sourceIndex)")
+                        popLinking(ls.sourceIndex)
                         linkingState = nil
-                        refreshAnchoring()
                     } else {
                         linkingState = ls
                     }
