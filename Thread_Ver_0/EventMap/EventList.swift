@@ -997,8 +997,19 @@ class EventListDrawView: UIView {
         let itemMinY = drawingBounds.minY + edgePadding - newOffset + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
         let itemMaxY = itemMinY + EventEntity.itemHeight
 
+        // 动态上边界：若顶部已有堆叠悬浮（红选），以其底边作为新的“上边界”
+        let baseTopEdge = drawingBounds.minY + edgePadding
+        let topEdge: CGFloat = {
+            if !pinnedTopIndices.isEmpty {
+                let underTopStackRect = anchoredPinnedRect(in: drawingBounds, stackOffset: pinnedTopIndices.count)
+                return underTopStackRect.minY
+            } else {
+                return baseTopEdge
+            }
+        }()
+        
         // 到达边缘则固定；在可见区域内部则不固定
-        if itemMinY < drawingBounds.minY + edgePadding { // 将要越过上边缘（含顶部内边距）
+        if itemMinY < topEdge { // 将要越过“动态上边缘”（若有堆叠则为堆叠底边）
             anchoredEdge = .top
         } else if itemMaxY > drawingBounds.maxY - edgePadding { // 将要越过下边缘（含底部内边距）
             anchoredEdge = .bottom
@@ -1015,7 +1026,12 @@ class EventListDrawView: UIView {
         let pinnedMinY: CGFloat
         switch anchoredEdge {
         case .top:
-            pinnedMinY = drawingBounds.minY + edgePadding
+            // 若顶部已有堆叠悬浮，则将单锚（绿圈）放置在堆叠之后的第一个槽位，避免与堆叠重叠
+            if !pinnedTopIndices.isEmpty {
+                pinnedMinY = anchoredPinnedRect(in: drawingBounds, stackOffset: pinnedTopIndices.count).minY
+            } else {
+                pinnedMinY = drawingBounds.minY + edgePadding
+            }
         case .bottom:
             pinnedMinY = drawingBounds.maxY - edgePadding - EventEntity.itemHeight
         case .none:
