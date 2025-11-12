@@ -692,13 +692,8 @@ class EventListDrawView: UIView {
                     // 若新触点与当前 sourceIndex 不同，可选：更新 sourceIndex；目前保持
                 }
 
-                // 如果目前没有锚定项，则将当前圆圈对应的行设为锚定目标
-                if anchoredIndex == nil {
-                    anchoredIndex = tappedIndex
-                    anchoredEdge = .none
-                    setNeedsDisplay()
-                    Debugger.log("📌 设定锚定行: #\(tappedIndex)")
-                }
+                // 栈模式：不直接操作 anchoredIndex，这里保留原日志可改为栈驱动
+                // Debugger.log("📌 (栈) 保持锚定行逻辑由 pushLinking 控制")
                 
                 Debugger.success("🎯 [触摸开始-圆圈] Touch ID: \(touch.hashValue)")
                 Debugger.log("🎯    → 分配响应者: CircleResponder")
@@ -787,21 +782,7 @@ class EventListDrawView: UIView {
             }
             touchResponders.removeValue(forKey: touch)
 
-            // 若结束的是当前锚定的圆圈触摸，尝试切换到其他仍然按住的圆圈；若无则清理锚定
-            if let circleResponder = responder as? CircleResponder,
-               let aIndex = anchoredIndex,
-               circleResponder.circleIndex == aIndex {
-                if let another = touchResponders.values.compactMap({ $0 as? CircleResponder }).first {
-                    anchoredIndex = another.circleIndex
-                    anchoredEdge = .none
-                    Debugger.log("📌 切换锚定行: #\(another.circleIndex)")
-                } else {
-                    anchoredIndex = nil
-                    anchoredEdge = .none
-                    Debugger.log("📌 清除锚定行")
-                }
-                setNeedsDisplay()
-            }
+            // 栈模式：不在触点结束时直接修改 anchoredIndex，交由 anchorStack 决定
         }
         
         // 输出当前活跃的触摸点统计
@@ -838,21 +819,7 @@ class EventListDrawView: UIView {
             }
             touchResponders.removeValue(forKey: touch)
 
-            // 若取消的是当前锚定的圆圈触摸，同 touchesEnded 的逻辑
-            if let circleResponder = responder as? CircleResponder,
-               let aIndex = anchoredIndex,
-               circleResponder.circleIndex == aIndex {
-                if let another = touchResponders.values.compactMap({ $0 as? CircleResponder }).first {
-                    anchoredIndex = another.circleIndex
-                    anchoredEdge = .none
-                    Debugger.log("📌 切换锚定行: #\(another.circleIndex)")
-                } else {
-                    anchoredIndex = nil
-                    anchoredEdge = .none
-                    Debugger.log("📌 清除锚定行")
-                }
-                setNeedsDisplay()
-            }
+            // 栈模式：取消触点不直接切换或清除锚定
         }
         
         // 输出当前活跃的触摸点统计
