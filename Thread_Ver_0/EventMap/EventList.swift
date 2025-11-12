@@ -511,25 +511,43 @@ class EventListDrawView: UIView {
         setNeedsDisplay()
     }
 
-    /// 计算应当堆叠在顶部的索引（多选）
-    /// 当被选中行的自然矩形脱离可见区域（上或下）时，将其加入顶部堆叠；按升序排序。
+    /// 计算应当堆叠在顶部的索引（多选，按到达顺序）
+    /// 当被选中行的自然矩形脱离可见区域（上或下）时，将其加入顶部堆叠；
+    /// 排序规则：保持既有顺序（仍在堆叠集合中的项不变），新进入的项按“内容坐标的 minY 升序”追加，
+    /// 以近似“先抵达边界的先显示、后抵达的紧随其下”的效果。
     private func computePinnedTopCandidates() -> [Int] {
         guard !selectedIndices.isEmpty else { return [] }
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
         let topY = drawingBounds.minY + edgePadding
         let bottomY = drawingBounds.maxY - edgePadding
-
-        var result: [Int] = []
+        
+        // 收集当前应堆叠的候选（记录 minY 作为相对先后判据）
+        var candidates: [(idx: Int, minY: CGFloat)] = []
+        candidates.reserveCapacity(selectedIndices.count)
         for idx in selectedIndices {
             let reversedIndex = records.count - 1 - idx
-            let itemMinY = drawingBounds.minY + edgePadding - contentOffset + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+            let itemMinY = drawingBounds.minY + edgePadding - contentOffset
+                + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
             let itemMaxY = itemMinY + EventEntity.itemHeight
             if itemMaxY < topY || itemMinY > bottomY {
-                result.append(idx)
+                candidates.append((idx: idx, minY: itemMinY))
             }
         }
-        return result.sorted()
+        if candidates.isEmpty { return [] }
+        
+        // 先保留旧集合中仍然存在的项，保持相对顺序不变（稳定性）
+        let candidateSet = Set(candidates.map { $0.idx })
+        var ordered: [Int] = pinnedTopIndices.filter { candidateSet.contains($0) }
+        let existingSet = Set(ordered)
+        
+        // 新进入的项：根据 minY 升序排序后追加
+        let appended = candidates
+            .filter { !existingSet.contains($0.idx) }
+            .sorted { $0.minY < $1.minY }
+            .map { $0.idx }
+        ordered.append(contentsOf: appended)
+        return ordered
     }
 
     /// 创建或更新连线状态
