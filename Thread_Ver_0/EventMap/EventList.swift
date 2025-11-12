@@ -1136,11 +1136,11 @@ class EventListDrawView: UIView {
             }
         }
 
-        // 黄色高亮：连线状态下，源行使用黄色覆盖以示区分
-        if let ls = linkingState, ls.sourceIndex >= 0, ls.sourceIndex < records.count {
+        // 蓝色高亮：红圈“被选中状态”的行（连线过程中也显示）
+        // Blue selection overlay remains visible even while linkingState is active.
+        if let idx = selectedIndex, idx >= 0, idx < records.count {
             context.saveGState()
-            let overlayColor = UIColor.systemYellow.withAlphaComponent(0.18).cgColor
-            let idx = ls.sourceIndex
+            let overlayColor = UIColor.systemBlue.withAlphaComponent(0.15).cgColor
             let rectToHighlight: CGRect
             if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
                 rectToHighlight = anchoredPinnedRect(in: drawingBounds)
@@ -1158,11 +1158,12 @@ class EventListDrawView: UIView {
             context.fill(rectToHighlight)
             context.restoreGState()
         }
-
-        // 蓝色高亮：仅用于红圈“被选中状态”的行（当未处于连线状态时显示）
-        if linkingState == nil, let idx = selectedIndex, idx >= 0, idx < records.count {
+        
+        // 黄色高亮：连线状态下，源行使用黄色覆盖以示区分（置于蓝色之上以强调连线）
+        if let ls = linkingState, ls.sourceIndex >= 0, ls.sourceIndex < records.count {
             context.saveGState()
-            let overlayColor = UIColor.systemBlue.withAlphaComponent(0.15).cgColor
+            let overlayColor = UIColor.systemYellow.withAlphaComponent(0.18).cgColor
+            let idx = ls.sourceIndex
             let rectToHighlight: CGRect
             if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
                 rectToHighlight = anchoredPinnedRect(in: drawingBounds)
