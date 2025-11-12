@@ -767,6 +767,34 @@ class EventListDrawView: UIView {
             if let circleResponder = responder as? CircleResponder {
                 // 明确打印：绿色圆圈松开
                 Debugger.log("🟢 [绿圈松开] 行: #\(circleResponder.circleIndex)")
+                // 在移除连线状态前，检查末端是否命中“另一行”的绿色圆圈
+                if let state = circleLineStates[touch] {
+                    let endPoint = state.touchPoint
+                    if let hitIndex = circleIndexAt(point: endPoint), hitIndex != state.circleIndex {
+                        Debugger.log("🟡 [连线结束命中] 行: #\(hitIndex)")
+                        // 命中另一行绿色圆圈：将 Edge 写入选中文件夹下的 edgeStore1.txt
+                        let src = state.circleIndex
+                        if src >= 0, src < records.count, hitIndex >= 0, hitIndex < records.count {
+                            let edge = Edge(source: records[src], target: records[hitIndex])
+                            if let json = edge.toJSONString() {
+                                Debugger.log("🟩 Edge: \(json)")
+                            }
+                            let result = EdgeFileWriter.appendEdgeToFolderStore(edge)
+                            switch result {
+                            case .success:
+                                Debugger.success("🟩💾 Edge 已写入 edgeStore1.txt: #\(src) → #\(hitIndex)")
+                            case .failure(let err):
+                                Debugger.error("🟩💾 Edge 写入失败: \(err.localizedDescription)")
+                            }
+                        } else {
+                            Debugger.error("🟩 Edge 写入失败：索引越界 src=#\(state.circleIndex) dst=#\(hitIndex)")
+                        }
+                    } else {
+                        Debugger.log("🟡 [连线结束]")
+                    }
+                } else {
+                    Debugger.log("🟡 [连线结束]")
+                }
                 removeLineState(for: touch)
                 // 连线状态：减少触点计数，归零则离开连线并恢复被选中锚定
                 if var ls = linkingState, ls.mode == .green {

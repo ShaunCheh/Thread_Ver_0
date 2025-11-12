@@ -79,6 +79,44 @@ struct Record: Codable {
     }
 }
 
+// MARK: - Edge Model
+/// Edge 表示两个 Record 之间的一条“连接”或“关系”。
+/// 用途：在连线结束命中另一行绿色圆圈时，可创建一条 Edge 记录该连接。
+/// 设计说明：
+/// - 仅存储两端的 Record uuid，避免复制整个 Record 内容，保持轻量与去重能力。
+/// - 提供创建时间戳便于调试与后续排序。
+/// - Identifiable 便于在 SwiftUI 中使用；id 使用 UUID 生成确保唯一。
+/// - Codable/Hashable 便于序列化与集合操作（去重、查找）。
+struct Edge: Codable, Hashable, Identifiable {
+    /// 唯一标识（与业务无关，仅用于UI / 集合操作）
+    let id: String
+    /// 源节点 Record 的 uuid（发起连线的行）
+    let sourceUUID: String
+    /// 目标节点 Record 的 uuid（连线命中的行）
+    let targetUUID: String
+    /// 创建时间，格式 yyyyMMdd_HHmmss，便于日志对齐
+    let createdAt: String
+    
+    /// 初始化：使用两个 Record 生成 Edge
+    init(source: Record, target: Record, date: Date = Date()) {
+        self.id = UUID().uuidString
+        self.sourceUUID = source.uuid
+        self.targetUUID = target.uuid
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd_HHmmss"
+        self.createdAt = formatter.string(from: date)
+    }
+    
+    /// 便捷：转为单行 JSON 字符串（不带分号）用于日志
+    func toJSONString() -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(self) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+}
+
 // MARK: - File Writer
 class RecordFileWriter {
     
@@ -526,3 +564,4 @@ class RecordFileWriter {
         }
     }
 }
+
