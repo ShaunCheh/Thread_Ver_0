@@ -557,77 +557,70 @@ class EventListDrawView: UIView {
         setNeedsDisplay()
     }
 
-    /// 计算应当堆叠在顶部的索引（多选，按到达顺序）
-    /// 当被选中行的自然矩形越过上边界时，将其加入顶部堆叠；
-    /// 排序规则：保持既有顺序（仍在堆叠集合中的项不变），新进入的项按“内容坐标的 minY 升序”追加，
-    /// 以近似“先抵达边界的先显示、后抵达的紧随其下”的效果。
+    /// 计算应当堆叠在顶部的索引（多选，按到达顺序 + 动态边界）
+    /// 原则：使用“顶部内边距 + 已堆叠高度”作为动态阈值，一旦某行的自然 top
+    /// 越过该阈值，就立即进入堆叠；从而保证“越过已堆叠行的下边缘即可悬浮”。
     private func computePinnedTopCandidates() -> [Int] {
         guard !selectedIndices.isEmpty else { return [] }
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
         let topY = drawingBounds.minY + edgePadding
+        let stride = EventEntity.itemHeight + EventEntity.itemSpacing
         
-        // 收集当前应堆叠的候选（记录 minY 作为相对先后判据）
-        var candidates: [(idx: Int, minY: CGFloat)] = []
-        candidates.reserveCapacity(selectedIndices.count)
-        for idx in selectedIndices {
+        // 收集候选并按实际 position.top 升序排序（越靠上越先处理）
+        let candidates: [(idx: Int, minY: CGFloat)] = selectedIndices.compactMap { idx in
+            guard idx >= 0 && idx < records.count else { return nil }
             let reversedIndex = records.count - 1 - idx
             let itemMinY = drawingBounds.minY + edgePadding - contentOffset
-                + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
-            let itemMaxY = itemMinY + EventEntity.itemHeight
-            if itemMaxY < topY {
-                candidates.append((idx: idx, minY: itemMinY))
-            }
+                + CGFloat(reversedIndex) * stride
+            return (idx: idx, minY: itemMinY)
+        }.sorted { lhs, rhs in
+            if lhs.minY == rhs.minY { return lhs.idx < rhs.idx }
+            return lhs.minY < rhs.minY
         }
         if candidates.isEmpty { return [] }
         
-        // 先保留旧集合中仍然存在的项，保持相对顺序不变（稳定性）
-        let candidateSet = Set(candidates.map { $0.idx })
-        var ordered: [Int] = pinnedTopIndices.filter { candidateSet.contains($0) }
-        let existingSet = Set(ordered)
-        
-        // 新进入的项：根据 minY 升序排序后追加
-        let appended = candidates
-            .filter { !existingSet.contains($0.idx) }
-            .sorted { $0.minY < $1.minY }
-            .map { $0.idx }
-        ordered.append(contentsOf: appended)
-        return ordered
+        var result: [Int] = []
+        for candidate in candidates {
+            let dynamicThreshold = topY + CGFloat(result.count) * stride
+            if candidate.minY <= dynamicThreshold {
+                result.append(candidate.idx)
+            }
+        }
+        return result
     }
     
-    /// 计算应当堆叠在底部的索引（多选，按到达顺序）
-    /// 当被选中行的自然矩形越过下边界时，将其加入底部堆叠；
-    /// 排序规则：保持既有顺序（仍在堆叠集合中的项不变），新进入的项按“内容坐标的 minY 降序”追加，
-    /// 以近似“先抵达底部边界者更靠近底部”的效果。
+    /// 计算应当堆叠在底部的索引（多选，按到达顺序 + 动态边界）
+    /// 原则：使用“底部内边距减去已堆叠高度”作为动态阈值，一旦某行的自然 bottom
+    /// 越过该阈值，就立即进入堆叠；实现“越过已堆叠行的上边缘即可悬浮”。
     private func computePinnedBottomCandidates() -> [Int] {
         guard !selectedIndices.isEmpty else { return [] }
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
         let bottomY = drawingBounds.maxY - edgePadding
+        let stride = EventEntity.itemHeight + EventEntity.itemSpacing
         
-        var candidates: [(idx: Int, minY: CGFloat)] = []
-        candidates.reserveCapacity(selectedIndices.count)
-        for idx in selectedIndices {
+        let candidates: [(idx: Int, maxY: CGFloat)] = selectedIndices.compactMap { idx in
+            guard idx >= 0 && idx < records.count else { return nil }
             let reversedIndex = records.count - 1 - idx
             let itemMinY = drawingBounds.minY + edgePadding - contentOffset
-                + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+                + CGFloat(reversedIndex) * stride
             let itemMaxY = itemMinY + EventEntity.itemHeight
-            if itemMaxY > bottomY {
-                candidates.append((idx: idx, minY: itemMinY))
-            }
+            return (idx: idx, maxY: itemMaxY)
+        }.sorted { lhs, rhs in
+            if lhs.maxY == rhs.maxY { return lhs.idx > rhs.idx } // 靠后的记录优先保持稳定
+            return lhs.maxY > rhs.maxY
         }
         if candidates.isEmpty { return [] }
         
-        let candidateSet = Set(candidates.map { $0.idx })
-        var ordered: [Int] = pinnedBottomIndices.filter { candidateSet.contains($0) }
-        let existingSet = Set(ordered)
-        
-        let appended = candidates
-            .filter { !existingSet.contains($0.idx) }
-            .sorted { $0.minY > $1.minY } // 更靠近底部者（minY 大）优先
-            .map { $0.idx }
-        ordered.append(contentsOf: appended)
-        return ordered
+        var result: [Int] = []
+        for candidate in candidates {
+            let dynamicThreshold = bottomY - CGFloat(result.count) * stride
+            if candidate.maxY >= dynamicThreshold {
+                result.append(candidate.idx)
+            }
+        }
+        return result
     }
 
     /// 创建或更新连线状态
