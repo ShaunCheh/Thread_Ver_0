@@ -8,6 +8,8 @@
 import SwiftUI
 #if os(iOS)
 import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
 
 struct RecordFormView: View {
@@ -164,6 +166,25 @@ struct RecordFormView: View {
                         .cornerRadius(4)
                     }
                     .buttonStyle(.plain)
+                    #elseif os(macOS)
+                    Spacer()
+                    
+                    // macOS专用：粘贴图片按钮
+                    Button(action: {
+                        checkAndPasteImageFromClipboardMac()
+                    }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "photo.on.rectangle.angled")
+                            Text("粘贴图片")
+                        }
+                        .font(.caption)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.blue.opacity(0.1))
+                        .foregroundColor(.blue)
+                        .cornerRadius(4)
+                    }
+                    .buttonStyle(.plain)
                     #endif
                 }
                 
@@ -201,9 +222,6 @@ struct RecordFormView: View {
                         RoundedRectangle(cornerRadius: 8)
                             .stroke(Color.gray.opacity(0.3), lineWidth: 1)
                     )
-                    .onPasteCommand(of: [.image, .plainText]) { providers in
-                        handlePaste(providers: providers)
-                    }
                 #elseif os(iOS)
                 TextEditor(text: $detailText)
                     .font(.body)
@@ -346,11 +364,90 @@ struct RecordFormView: View {
     }
     #endif
     
+    #if os(macOS)
+    /// macOS专用：检查剪贴板并粘贴图片
+    private func checkAndPasteImageFromClipboardMac() {
+        let pasteboard = NSPasteboard.general
+        
+        Debugger.log("🖼️ macOS: 检查剪贴板内容")
+        
+        // 打印剪贴板中的所有类型
+        if let types = pasteboard.types {
+            Debugger.log("🖼️ 剪贴板类型数量: \(types.count)")
+            for type in types {
+                Debugger.log("🖼️ 类型: \(type.rawValue)")
+            }
+        }
+        
+        // 检查剪贴板是否有图片
+        guard let image = NSImage(pasteboard: pasteboard) else {
+            Debugger.log("🖼️ 剪贴板中没有图片")
+            alertTitle = "无图片"
+            alertMessage = "剪贴板中没有图片，请先复制一张图片"
+            showingAlert = true
+            return
+        }
+        
+        Debugger.log("🖼️ 检测到剪贴板中有图片")
+        
+        // 将 NSImage 转换为 PNG 数据
+        guard let tiffData = image.tiffRepresentation,
+              let bitmapRep = NSBitmapImageRep(data: tiffData),
+              let imageData = bitmapRep.representation(using: .png, properties: [:]) else {
+            Debugger.error("🖼️ 无法将图片转换为PNG数据")
+            alertTitle = "转换失败"
+            alertMessage = "无法处理该图片"
+            showingAlert = true
+            return
+        }
+        
+        Debugger.log("🖼️ 图片数据大小: \(imageData.count) 字节")
+        
+        // 生成时间戳（粘贴时的时间）
+        let pasteTimestamp = formatDateToRecordTime(Date())
+        Debugger.log("🖼️ 粘贴时间戳: \(pasteTimestamp)")
+        
+        // 保存图片
+        let result = RecordFileWriter.saveImage(imageData, timestamp: pasteTimestamp)
+        
+        switch result {
+        case .success(let imageId):
+            imageAttachments.append(imageId)
+            Debugger.success("🖼️ 图片保存成功，ID: \(imageId)")
+            Debugger.log("🖼️ 当前附件数量: \(imageAttachments.count)")
+            
+            alertTitle = "图片已添加 ✅"
+            alertMessage = "图片已成功添加到附件列表\n当前附件数: \(imageAttachments.count)"
+            showingAlert = true
+        case .failure(let error):
+            Debugger.error("🖼️ 图片保存失败: \(error.localizedDescription)")
+            alertTitle = "保存失败"
+            alertMessage = error.localizedDescription
+            showingAlert = true
+        }
+    }
+    #endif
+    
     /// 处理粘贴事件
     private func handlePaste(providers: [NSItemProvider]) {
+        Debugger.log("🖼️ macOS: 粘贴事件触发，providers 数量: \(providers.count)")
+        
+        // 打印所有 provider 的类型标识符
+        for (index, provider) in providers.enumerated() {
+            Debugger.log("🖼️ Provider[\(index)] 注册的类型:")
+            if let identifiers = provider.registeredTypeIdentifiers as? [String] {
+                for identifier in identifiers {
+                    Debugger.log("  - \(identifier)")
+                }
+            }
+        }
+        
         // 优先检查图片
         if let imageProvider = providers.first(where: { $0.hasItemConformingToTypeIdentifier("public.image") }) {
+            Debugger.log("🖼️ 找到图片类型的 provider，开始处理")
             handleImagePaste(imageProvider)
+        } else {
+            Debugger.log("🖼️ 未找到图片类型的 provider")
         }
     }
     
