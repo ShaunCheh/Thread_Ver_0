@@ -22,6 +22,8 @@ struct RecordFormView: View {
     @State private var alertTitle = ""
     @FocusState private var isDetailFocused: Bool
     @State private var imageAttachments: [String] = []  // 存储图片附件的时间戳ID
+    @State private var showImagePreview: Bool = false  // 控制预览sheet显示
+    @State private var selectedImageIndex: Int? = nil  // 当前选中的图片索引
     let refreshTrigger: Int
     // 是否被用户手动调整过时间（包括调整DatePicker或点击“当前”按钮）
     @State private var userAdjustedTime: Bool = false
@@ -165,6 +167,29 @@ struct RecordFormView: View {
                     #endif
                 }
                 
+                // 图片附件预览栏
+                if !imageAttachments.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(imageAttachments.indices, id: \.self) { index in
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(Color.gray.opacity(0.3))
+                                    .frame(width: 60, height: 60)
+                                    .overlay(
+                                        Image(systemName: "photo")
+                                            .foregroundColor(.gray)
+                                    )
+                                    .onTapGesture {
+                                        selectedImageIndex = index
+                                        showImagePreview = true
+                                    }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .frame(height: 70)
+                }
+                
                 #if os(macOS)
                 TextEditor(text: $detailText)
                     .font(.body)
@@ -217,6 +242,17 @@ struct RecordFormView: View {
         #if os(macOS)
         .frame(minWidth: 400, minHeight: 400)
         #endif
+        .sheet(isPresented: $showImagePreview) {
+            if let index = selectedImageIndex,
+               index < imageAttachments.count {
+                ImagePreviewSheet(
+                    imageId: imageAttachments[index],
+                    onDelete: {
+                        deleteImage(at: index)
+                    }
+                )
+            }
+        }
         .alert(alertTitle, isPresented: $showingAlert) {
             Button("确定", role: .cancel) { }
         } message: {
@@ -472,6 +508,132 @@ struct RecordFormView: View {
             alertTitle = "保存失败"
             alertMessage = error.localizedDescription
             showingAlert = true
+        }
+    }
+    
+    /// 删除指定索引的图片（包括文件系统中的图片文件）
+    private func deleteImage(at index: Int) {
+        guard index < imageAttachments.count else { return }
+        
+        let imageId = imageAttachments[index]
+        Debugger.log("🗑️ 开始删除图片: \(imageId)")
+        
+        // 从文件系统删除图片文件
+        guard let folderURL = Config.shared.getAccessibleFolderURL() else {
+            Debugger.error("🗑️ 无法获取文件夹URL")
+            return
+        }
+        
+        let didStartAccessing = folderURL.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccessing {
+                folderURL.stopAccessingSecurityScopedResource()
+            }
+        }
+        
+        let imageURL = folderURL.appendingPathComponent("img/\(imageId).png")
+        
+        do {
+            let fileManager = FileManager.default
+            if fileManager.fileExists(atPath: imageURL.path) {
+                try fileManager.removeItem(at: imageURL)
+                Debugger.success("🗑️ 图片文件删除成功: \(imageId).png")
+            } else {
+                Debugger.log("🗑️ 图片文件不存在: \(imageId).png")
+            }
+        } catch {
+            Debugger.error("🗑️ 删除图片文件失败: \(error.localizedDescription)")
+        }
+        
+        // 从附件数组中移除
+        imageAttachments.remove(at: index)
+        Debugger.log("🗑️ 从附件列表移除，剩余: \(imageAttachments.count)")
+        
+        // 关闭预览
+        showImagePreview = false
+        selectedImageIndex = nil
+    }
+}
+
+// MARK: - Image Preview Sheet
+struct ImagePreviewSheet: View {
+    let imageId: String
+    let onDelete: () -> Void
+    @Environment(\.dismiss) var dismiss
+    
+    var body: some View {
+        NavigationView {
+            VStack {
+                if let imageData = loadImage(imageId) {
+                    #if os(iOS)
+                    if let uiImage = UIImage(data: imageData) {
+                        Image(uiImage: uiImage)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                    } else {
+                        Text("无法加载图片")
+                            .foregroundColor(.secondary)
+                    }
+                    #elseif os(macOS)
+                    if let nsImage = NSImage(data: imageData) {
+                        Image(nsImage: nsImage)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                    } else {
+                        Text("无法加载图片")
+                            .foregroundColor(.secondary)
+                    }
+                    #endif
+                } else {
+                    Text("无法加载图片")
+                        .foregroundColor(.secondary)
+                }
+            }
+            .navigationTitle("图片预览")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") {
+                        dismiss()
+                    }
+                }
+                ToolbarItem(placement: .destructiveAction) {
+                    Button(role: .destructive) {
+                        onDelete()
+                        dismiss()
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                    }
+                }
+            }
+        }
+    }
+    
+    /// 从文件系统加载图片
+    private func loadImage(_ imageId: String) -> Data? {
+        guard let folderURL = Config.shared.getAccessibleFolderURL() else {
+            Debugger.error("🖼️ 预览: 无法获取文件夹URL")
+            return nil
+        }
+        
+        let didStartAccessing = folderURL.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccessing {
+                folderURL.stopAccessingSecurityScopedResource()
+            }
+        }
+        
+        let imageURL = folderURL.appendingPathComponent("img/\(imageId).png")
+        
+        do {
+            let data = try Data(contentsOf: imageURL)
+            Debugger.log("🖼️ 预览: 成功加载图片 \(imageId).png, 大小: \(data.count) 字节")
+            return data
+        } catch {
+            Debugger.error("🖼️ 预览: 加载图片失败: \(error.localizedDescription)")
+            return nil
         }
     }
 }
