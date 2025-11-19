@@ -670,13 +670,54 @@ struct ImagePreviewSheet: View {
     
     var body: some View {
         let _ = Debugger.log("🖼️ ImagePreviewSheet.body: 开始构建视图，imageId = \(imageId)")
+        #if os(macOS)
+        // macOS: 使用单列布局避免侧边栏
+        VStack {
+            let _ = Debugger.log("🖼️ ImagePreviewSheet: 进入 VStack，准备调用 loadImage")
+            if let imageData = loadImage(imageId) {
+                let _ = Debugger.log("🖼️ 预览UI: 获取到图片数据，大小: \(imageData.count) 字节")
+                if let nsImage = NSImage(data: imageData) {
+                    let _ = Debugger.log("🖼️ 预览UI: 成功创建 NSImage，尺寸: \(nsImage.size)")
+                    Image(nsImage: nsImage)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding()
+                } else {
+                    let _ = Debugger.error("🖼️ 预览UI: 无法从数据创建 NSImage")
+                    Text("无法加载图片")
+                        .foregroundColor(.secondary)
+                }
+            } else {
+                let _ = Debugger.error("🖼️ 预览UI: loadImage 返回 nil")
+                Text("无法加载图片")
+                    .foregroundColor(.secondary)
+            }
+        }
+        .frame(minWidth: 600, minHeight: 400)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("关闭") {
+                    dismiss()
+                }
+            }
+            ToolbarItem(placement: .destructiveAction) {
+                Button(role: .destructive) {
+                    onDelete()
+                    dismiss()
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
+            }
+        }
+        #elseif os(iOS)
+        // iOS: 使用 NavigationView
         return NavigationView {
             let _ = Debugger.log("🖼️ ImagePreviewSheet: 进入 NavigationView")
             VStack {
                 let _ = Debugger.log("🖼️ ImagePreviewSheet: 进入 VStack，准备调用 loadImage")
                 if let imageData = loadImage(imageId) {
                     let _ = Debugger.log("🖼️ 预览UI: 获取到图片数据，大小: \(imageData.count) 字节")
-                    #if os(iOS)
                     if let uiImage = UIImage(data: imageData) {
                         let _ = Debugger.log("🖼️ 预览UI: 成功创建 UIImage")
                         Image(uiImage: uiImage)
@@ -687,18 +728,6 @@ struct ImagePreviewSheet: View {
                         Text("无法加载图片")
                             .foregroundColor(.secondary)
                     }
-                    #elseif os(macOS)
-                    if let nsImage = NSImage(data: imageData) {
-                        let _ = Debugger.log("🖼️ 预览UI: 成功创建 NSImage，尺寸: \(nsImage.size)")
-                        Image(nsImage: nsImage)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                    } else {
-                        let _ = Debugger.error("🖼️ 预览UI: 无法从数据创建 NSImage")
-                        Text("无法加载图片")
-                            .foregroundColor(.secondary)
-                    }
-                    #endif
                 } else {
                     let _ = Debugger.error("🖼️ 预览UI: loadImage 返回 nil")
                     Text("无法加载图片")
@@ -706,9 +735,7 @@ struct ImagePreviewSheet: View {
                 }
             }
             .navigationTitle("图片预览")
-            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") {
@@ -725,6 +752,7 @@ struct ImagePreviewSheet: View {
                 }
             }
         }
+        #endif
     }
     
     /// 从文件系统加载图片
