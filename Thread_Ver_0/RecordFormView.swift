@@ -12,6 +12,12 @@ import UIKit
 import AppKit
 #endif
 
+// MARK: - Image Preview Item
+struct ImagePreviewItem: Identifiable {
+    let id: String  // 图片ID
+    let index: Int  // 在数组中的索引
+}
+
 struct RecordFormView: View {
     // 移除 @ObservedObject 以避免不必要的视图重绘
     // 直接在需要时读取 Config.shared
@@ -24,8 +30,7 @@ struct RecordFormView: View {
     @State private var alertTitle = ""
     @FocusState private var isDetailFocused: Bool
     @State private var imageAttachments: [String] = []  // 存储图片附件的时间戳ID
-    @State private var showImagePreview: Bool = false  // 控制预览sheet显示
-    @State private var selectedImageIndex: Int? = nil  // 当前选中的图片索引
+    @State private var previewImageItem: ImagePreviewItem? = nil  // 当前预览的图片
     let refreshTrigger: Int
     // 是否被用户手动调整过时间（包括调整DatePicker或点击“当前”按钮）
     @State private var userAdjustedTime: Bool = false
@@ -201,8 +206,10 @@ struct RecordFormView: View {
                                             .foregroundColor(.gray)
                                     )
                                     .onTapGesture {
-                                        selectedImageIndex = index
-                                        showImagePreview = true
+                                        let imageId = imageAttachments[index]
+                                        Debugger.log("🖼️ 点击图片索引: \(index), ID: \(imageId)")
+                                        previewImageItem = ImagePreviewItem(id: imageId, index: index)
+                                        Debugger.log("🖼️ 设置 previewImageItem")
                                     }
                             }
                         }
@@ -260,16 +267,14 @@ struct RecordFormView: View {
         #if os(macOS)
         .frame(minWidth: 400, minHeight: 400)
         #endif
-        .sheet(isPresented: $showImagePreview) {
-            if let index = selectedImageIndex,
-               index < imageAttachments.count {
-                ImagePreviewSheet(
-                    imageId: imageAttachments[index],
-                    onDelete: {
-                        deleteImage(at: index)
-                    }
-                )
-            }
+        .sheet(item: $previewImageItem) { item in
+            let _ = Debugger.log("🖼️ Sheet: 开始构建 sheet，图片 ID: \(item.id)")
+            ImagePreviewSheet(
+                imageId: item.id,
+                onDelete: {
+                    deleteImage(at: item.index)
+                }
+            )
         }
         .alert(alertTitle, isPresented: $showingAlert) {
             Button("确定", role: .cancel) { }
@@ -647,8 +652,7 @@ struct RecordFormView: View {
         Debugger.log("🗑️ 从附件列表移除，剩余: \(imageAttachments.count)")
         
         // 关闭预览
-        showImagePreview = false
-        selectedImageIndex = nil
+        previewImageItem = nil
     }
 }
 
@@ -658,30 +662,45 @@ struct ImagePreviewSheet: View {
     let onDelete: () -> Void
     @Environment(\.dismiss) var dismiss
     
+    init(imageId: String, onDelete: @escaping () -> Void) {
+        self.imageId = imageId
+        self.onDelete = onDelete
+        Debugger.log("🖼️ ImagePreviewSheet: 初始化，imageId = \(imageId)")
+    }
+    
     var body: some View {
-        NavigationView {
+        let _ = Debugger.log("🖼️ ImagePreviewSheet.body: 开始构建视图，imageId = \(imageId)")
+        return NavigationView {
+            let _ = Debugger.log("🖼️ ImagePreviewSheet: 进入 NavigationView")
             VStack {
+                let _ = Debugger.log("🖼️ ImagePreviewSheet: 进入 VStack，准备调用 loadImage")
                 if let imageData = loadImage(imageId) {
+                    let _ = Debugger.log("🖼️ 预览UI: 获取到图片数据，大小: \(imageData.count) 字节")
                     #if os(iOS)
                     if let uiImage = UIImage(data: imageData) {
+                        let _ = Debugger.log("🖼️ 预览UI: 成功创建 UIImage")
                         Image(uiImage: uiImage)
                             .resizable()
                             .aspectRatio(contentMode: .fit)
                     } else {
+                        let _ = Debugger.error("🖼️ 预览UI: 无法从数据创建 UIImage")
                         Text("无法加载图片")
                             .foregroundColor(.secondary)
                     }
                     #elseif os(macOS)
                     if let nsImage = NSImage(data: imageData) {
+                        let _ = Debugger.log("🖼️ 预览UI: 成功创建 NSImage，尺寸: \(nsImage.size)")
                         Image(nsImage: nsImage)
                             .resizable()
                             .aspectRatio(contentMode: .fit)
                     } else {
+                        let _ = Debugger.error("🖼️ 预览UI: 无法从数据创建 NSImage")
                         Text("无法加载图片")
                             .foregroundColor(.secondary)
                     }
                     #endif
                 } else {
+                    let _ = Debugger.error("🖼️ 预览UI: loadImage 返回 nil")
                     Text("无法加载图片")
                         .foregroundColor(.secondary)
                 }
@@ -710,12 +729,17 @@ struct ImagePreviewSheet: View {
     
     /// 从文件系统加载图片
     private func loadImage(_ imageId: String) -> Data? {
+        Debugger.log("🖼️ 预览加载: 开始加载图片 ID: \(imageId)")
+        
         guard let folderURL = Config.shared.getAccessibleFolderURL() else {
             Debugger.error("🖼️ 预览: 无法获取文件夹URL")
             return nil
         }
         
+        Debugger.log("🖼️ 预览加载: 文件夹路径: \(folderURL.path)")
+        
         let didStartAccessing = folderURL.startAccessingSecurityScopedResource()
+        Debugger.log("🖼️ 预览加载: 安全作用域访问: \(didStartAccessing)")
         defer {
             if didStartAccessing {
                 folderURL.stopAccessingSecurityScopedResource()
@@ -723,13 +747,20 @@ struct ImagePreviewSheet: View {
         }
         
         let imageURL = folderURL.appendingPathComponent("img/\(imageId).png")
+        Debugger.log("🖼️ 预览加载: 图片完整路径: \(imageURL.path)")
+        
+        // 检查文件是否存在
+        let fileManager = FileManager.default
+        let fileExists = fileManager.fileExists(atPath: imageURL.path)
+        Debugger.log("🖼️ 预览加载: 文件存在: \(fileExists)")
         
         do {
             let data = try Data(contentsOf: imageURL)
-            Debugger.log("🖼️ 预览: 成功加载图片 \(imageId).png, 大小: \(data.count) 字节")
+            Debugger.success("🖼️ 预览: 成功加载图片 \(imageId).png, 大小: \(data.count) 字节")
             return data
         } catch {
             Debugger.error("🖼️ 预览: 加载图片失败: \(error.localizedDescription)")
+            Debugger.error("🖼️ 预览: 错误详情: \(error)")
             return nil
         }
     }
