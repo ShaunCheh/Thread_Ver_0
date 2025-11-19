@@ -14,8 +14,9 @@ import AppKit
 
 // MARK: - Image Preview Item
 struct ImagePreviewItem: Identifiable {
-    let id: String  // 图片ID
-    let index: Int  // 在数组中的索引
+    let id: String  // 图片ID（用于Identifiable）
+    let imageIds: [String]  // 所有图片ID数组
+    let index: Int  // 当前显示的图片索引
 }
 
 struct RecordFormView: View {
@@ -39,6 +40,78 @@ struct RecordFormView: View {
     
     var body: some View {
         VStack(spacing: 20) {
+            // 标题和类型选择器
+            headerSection
+            
+            // 日期时间选择器
+            dateTimeSection
+            
+            // Detail输入框和图片预览
+            detailSection
+            
+            // Confirm按钮
+            confirmButton
+            
+            Spacer()
+        }
+        .padding()
+        #if os(macOS)
+        .frame(minWidth: 400, minHeight: 400)
+        #endif
+        .sheet(item: $previewImageItem) { item in
+            let _ = Debugger.log("🖼️ Sheet: 开始构建 sheet，图片 ID: \(item.id)")
+            ImagePreviewSheet(
+                imageId: item.id,
+                onDelete: {
+                    deleteImage(at: item.index)
+                }
+            )
+        }
+        .alert(alertTitle, isPresented: $showingAlert) {
+            Button("确定", role: .cancel) { }
+        } message: {
+            Text(alertMessage)
+        }
+        #if os(iOS)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") {
+                    isDetailFocused = false
+                }
+            }
+        }
+        #endif
+        .onAppear {
+            // 当视图出现时，若尚未手动调整时间，则更新为当前时间
+            if !userAdjustedTime {
+                isProgrammaticDateChange = true
+                selectedDate = Date()
+                DispatchQueue.main.async {
+                    isProgrammaticDateChange = false
+                }
+                Debugger.log("⏰ RecordFormView onAppear: 自动更新时间为当前")
+            }
+            Debugger.log("🔄 RecordFormView出现，refreshTrigger = \(refreshTrigger)")
+        }
+        .onChange(of: refreshTrigger) { newValue in
+            // 仅当用户未手动调整时间时，才响应外部触发的时间更新
+            if !userAdjustedTime {
+                isProgrammaticDateChange = true
+                selectedDate = Date()
+                DispatchQueue.main.async {
+                    isProgrammaticDateChange = false
+                }
+                Debugger.log("⏰ RecordFormView onChange: refreshTrigger变化，自动更新时间为当前")
+            }
+            Debugger.log("🔄 RecordFormView检测到refreshTrigger变化: \(newValue)")
+        }
+    }
+    
+    // MARK: - View Components
+    
+    private var headerSection: some View {
+        Group {
             // 标题
             Text("记录表单")
                 .font(.title)
@@ -75,9 +148,12 @@ struct RecordFormView: View {
                 RoundedRectangle(cornerRadius: 8)
                     .stroke(Color.gray.opacity(0.3), lineWidth: 1)
             )
-            
-            // 日期时间选择器
-            VStack(alignment: .leading, spacing: 8) {
+        }
+    }
+    
+    private var dateTimeSection: some View {
+        // 日期时间选择器
+        VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("时间:")
                         .font(.headline)
@@ -145,9 +221,11 @@ struct RecordFormView: View {
                 RoundedRectangle(cornerRadius: 8)
                     .stroke(Color.gray.opacity(0.3), lineWidth: 1)
             )
-            
-            // Detail输入框
-            VStack(alignment: .leading, spacing: 8) {
+    }
+    
+    private var detailSection: some View {
+        // Detail输入框
+        VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Detail:")
                         .font(.headline)
@@ -197,7 +275,7 @@ struct RecordFormView: View {
                 if !imageAttachments.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            ForEach(imageAttachments.indices, id: \.self) { index in
+                            ForEach(Array(imageAttachments.indices), id: \.self) { index in
                                 RoundedRectangle(cornerRadius: 8)
                                     .fill(Color.gray.opacity(0.3))
                                     .frame(width: 60, height: 60)
@@ -208,7 +286,7 @@ struct RecordFormView: View {
                                     .onTapGesture {
                                         let imageId = imageAttachments[index]
                                         Debugger.log("🖼️ 点击图片索引: \(index), ID: \(imageId)")
-                                        previewImageItem = ImagePreviewItem(id: imageId, index: index)
+                                        previewImageItem = ImagePreviewItem(id: imageId, imageIds: imageAttachments, index: index)
                                         Debugger.log("🖼️ 设置 previewImageItem")
                                     }
                             }
@@ -242,10 +320,12 @@ struct RecordFormView: View {
                     )
                     .focused($isDetailFocused)
                 #endif
-            }
-            
-            // Confirm按钮
-            Button(action: {
+        }
+    }
+    
+    private var confirmButton: some View {
+        // Confirm按钮
+        Button(action: {
                 #if os(iOS)
                 isDetailFocused = false // 收起键盘
                 #endif
@@ -258,61 +338,8 @@ struct RecordFormView: View {
                     .background(Color.accentColor)
                     .foregroundColor(.white)
                     .cornerRadius(10)
-            }
-            .buttonStyle(.plain)
-            
-            Spacer()
         }
-        .padding()
-        #if os(macOS)
-        .frame(minWidth: 400, minHeight: 400)
-        #endif
-        .sheet(item: $previewImageItem) { item in
-            let _ = Debugger.log("🖼️ Sheet: 开始构建 sheet，图片 ID: \(item.id)")
-            ImagePreviewSheet(
-                imageId: item.id,
-                onDelete: {
-                    deleteImage(at: item.index)
-                }
-            )
-        }
-        .alert(alertTitle, isPresented: $showingAlert) {
-            Button("确定", role: .cancel) { }
-        } message: {
-            Text(alertMessage)
-        }
-        #if os(iOS)
-        .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("完成") {
-                    isDetailFocused = false
-                }
-            }
-        }
-        #endif
-        .onAppear {
-            // 每次进入该页面时：如果用户未手动调整过时间，则自动刷新为当前时间
-            if !userAdjustedTime {
-                isProgrammaticDateChange = true
-                selectedDate = Date()
-                Debugger.log("⏱️ 进入记录页，自动刷新为当前时间（未手动调整过）")
-                DispatchQueue.main.async { isProgrammaticDateChange = false }
-            } else {
-                Debugger.log("⏱️ 进入记录页，检测到用户手动时间，保持不变")
-            }
-        }
-        .onChange(of: refreshTrigger) { _ in
-            // 切换到该Tab：若用户未手动调整，则自动刷新；否则保持用户选择
-            if !userAdjustedTime {
-                isProgrammaticDateChange = true
-                selectedDate = Date()
-                Debugger.log("🔁 切换到记录Tab，自动刷新为当前时间（未手动调整过）")
-                DispatchQueue.main.async { isProgrammaticDateChange = false }
-            } else {
-                Debugger.log("🔁 切换到记录Tab，检测到用户手动时间，保持不变")
-            }
-        }
+        .buttonStyle(.plain)
     }
     
     // MARK: - Helper Functions
@@ -658,41 +685,66 @@ struct RecordFormView: View {
 
 // MARK: - Image Preview Sheet
 struct ImagePreviewSheet: View {
-    let imageId: String
+    let imageIds: [String]  // 所有图片ID
+    let initialIndex: Int   // 初始显示的索引
     let onDelete: () -> Void
     @Environment(\.dismiss) var dismiss
+    @State private var currentIndex: Int
     
-    init(imageId: String, onDelete: @escaping () -> Void) {
-        self.imageId = imageId
+    init(imageIds: [String], initialIndex: Int, onDelete: @escaping () -> Void) {
+        self.imageIds = imageIds
+        self.initialIndex = initialIndex
         self.onDelete = onDelete
-        Debugger.log("🖼️ ImagePreviewSheet: 初始化，imageId = \(imageId)")
+        self._currentIndex = State(initialValue: initialIndex)
+        Debugger.log("🖼️ ImagePreviewSheet: 初始化，图片数量 = \(imageIds.count)，初始索引 = \(initialIndex)")
+    }
+    
+    // 兼容旧的单图片API
+    init(imageId: String, onDelete: @escaping () -> Void) {
+        self.imageIds = [imageId]
+        self.initialIndex = 0
+        self.onDelete = onDelete
+        self._currentIndex = State(initialValue: 0)
+        Debugger.log("🖼️ ImagePreviewSheet: 初始化（单图模式），imageId = \(imageId)")
     }
     
     var body: some View {
-        let _ = Debugger.log("🖼️ ImagePreviewSheet.body: 开始构建视图，imageId = \(imageId)")
+        let _ = Debugger.log("🖼️ ImagePreviewSheet.body: 开始构建视图，图片数量 = \(imageIds.count)，当前索引 = \(currentIndex)")
         #if os(macOS)
         // macOS: 使用单列布局避免侧边栏
-        VStack {
-            let _ = Debugger.log("🖼️ ImagePreviewSheet: 进入 VStack，准备调用 loadImage")
-            if let imageData = loadImage(imageId) {
-                let _ = Debugger.log("🖼️ 预览UI: 获取到图片数据，大小: \(imageData.count) 字节")
-                if let nsImage = NSImage(data: imageData) {
-                    let _ = Debugger.log("🖼️ 预览UI: 成功创建 NSImage，尺寸: \(nsImage.size)")
-                    Image(nsImage: nsImage)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .padding()
-                } else {
-                    let _ = Debugger.error("🖼️ 预览UI: 无法从数据创建 NSImage")
-                    Text("无法加载图片")
-                        .foregroundColor(.secondary)
-                }
-            } else {
-                let _ = Debugger.error("🖼️ 预览UI: loadImage 返回 nil")
-                Text("无法加载图片")
-                    .foregroundColor(.secondary)
+        VStack(spacing: 0) {
+            // 页码指示器
+            if imageIds.count > 1 {
+                Text("\(currentIndex + 1) / \(imageIds.count)")
+                    .font(.headline)
+                    .padding(.top, 8)
             }
+            
+            // 图片显示区域
+            TabView(selection: $currentIndex) {
+                ForEach(Array(imageIds.enumerated()), id: \.offset) { index, imageId in
+                    VStack {
+                        if let imageData = loadImage(imageId) {
+                            if let nsImage = NSImage(data: imageData) {
+                                let _ = Debugger.log("🖼️ 预览UI: 成功创建 NSImage[\(index)]，尺寸: \(nsImage.size)")
+                                Image(nsImage: nsImage)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .padding()
+                            } else {
+                                Text("无法加载图片")
+                                    .foregroundColor(.secondary)
+                            }
+                        } else {
+                            Text("无法加载图片")
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .tag(index)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))  // 隐藏默认指示器
         }
         .frame(minWidth: 600, minHeight: 400)
         .toolbar {
@@ -706,32 +758,46 @@ struct ImagePreviewSheet: View {
                     onDelete()
                     dismiss()
                 } label: {
-                    Label("删除", systemImage: "trash")
+                    Label("删除当前", systemImage: "trash")
                 }
             }
         }
         #elseif os(iOS)
         // iOS: 使用 NavigationView
         return NavigationView {
-            let _ = Debugger.log("🖼️ ImagePreviewSheet: 进入 NavigationView")
-            VStack {
-                let _ = Debugger.log("🖼️ ImagePreviewSheet: 进入 VStack，准备调用 loadImage")
-                if let imageData = loadImage(imageId) {
-                    let _ = Debugger.log("🖼️ 预览UI: 获取到图片数据，大小: \(imageData.count) 字节")
-                    if let uiImage = UIImage(data: imageData) {
-                        let _ = Debugger.log("🖼️ 预览UI: 成功创建 UIImage")
-                        Image(uiImage: uiImage)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                    } else {
-                        let _ = Debugger.error("🖼️ 预览UI: 无法从数据创建 UIImage")
-                        Text("无法加载图片")
-                            .foregroundColor(.secondary)
+            VStack(spacing: 0) {
+                // 图片显示区域
+                TabView(selection: $currentIndex) {
+                    ForEach(Array(imageIds.enumerated()), id: \.offset) { index, imageId in
+                        VStack {
+                            if let imageData = loadImage(imageId) {
+                                if let uiImage = UIImage(data: imageData) {
+                                    let _ = Debugger.log("🖼️ 预览UI: 成功创建 UIImage[\(index)]")
+                                    Image(uiImage: uiImage)
+                                        .resizable()
+                                        .aspectRatio(contentMode: .fit)
+                                } else {
+                                    Text("无法加载图片")
+                                        .foregroundColor(.secondary)
+                                }
+                            } else {
+                                Text("无法加载图片")
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        .tag(index)
                     }
-                } else {
-                    let _ = Debugger.error("🖼️ 预览UI: loadImage 返回 nil")
-                    Text("无法加载图片")
-                        .foregroundColor(.secondary)
+                }
+                .tabViewStyle(.page)
+                .indexViewStyle(.page(backgroundDisplayMode: .always))
+                
+                // 页码文字指示器
+                if imageIds.count > 1 {
+                    Text("\(currentIndex + 1) / \(imageIds.count)")
+                        .font(.headline)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity)
+                        .background(Color(UIColor.systemBackground).opacity(0.9))
                 }
             }
             .navigationTitle("图片预览")
@@ -747,7 +813,7 @@ struct ImagePreviewSheet: View {
                         onDelete()
                         dismiss()
                     } label: {
-                        Label("删除", systemImage: "trash")
+                        Label("删除当前", systemImage: "trash")
                     }
                 }
             }

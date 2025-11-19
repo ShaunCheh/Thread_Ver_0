@@ -52,7 +52,8 @@ struct EventList: View {
         )
         .sheet(item: $previewImageItem) { item in
             ImagePreviewSheet(
-                imageId: item.id,
+                imageIds: item.imageIds,
+                initialIndex: item.index,
                 onDelete: {
                     // 图片删除逻辑可以在这里处理
                     previewImageItem = nil
@@ -110,11 +111,11 @@ struct EventListViewiOS: UIViewRepresentable {
         view.backgroundColor = .clear
         
         // 设置图片圆圈点击回调
-        view.onImageCircleTap = { imageId in
-            Debugger.log("🔵 EventList: onImageCircleTap fired with imageId: \(imageId)")
+        view.onImageCircleTap = { imageIds, clickedIndex in
+            Debugger.log("🔵 EventList: onImageCircleTap fired with \(imageIds.count) images, index: \(clickedIndex)")
             DispatchQueue.main.async {
-                self.previewImageItem = ImagePreviewItem(id: imageId, index: 0)
-                Debugger.log("🔵 EventList: previewImageItem set to \(imageId)")
+                self.previewImageItem = ImagePreviewItem(id: imageIds[clickedIndex], imageIds: imageIds, index: clickedIndex)
+                Debugger.log("🔵 EventList: previewImageItem set with \(imageIds.count) images")
             }
         }
         
@@ -129,11 +130,11 @@ struct EventListViewiOS: UIViewRepresentable {
         uiView.scrollMultiplier = scrollMultiplier
         
         // 更新图片圆圈点击回调
-        uiView.onImageCircleTap = { imageId in
-            Debugger.log("🔵 EventList: onImageCircleTap fired with imageId: \(imageId)")
+        uiView.onImageCircleTap = { imageIds, clickedIndex in
+            Debugger.log("🔵 EventList: onImageCircleTap fired with \(imageIds.count) images, index: \(clickedIndex)")
             DispatchQueue.main.async {
-                self.previewImageItem = ImagePreviewItem(id: imageId, index: 0)
-                Debugger.log("🔵 EventList: previewImageItem set to \(imageId)")
+                self.previewImageItem = ImagePreviewItem(id: imageIds[clickedIndex], imageIds: imageIds, index: clickedIndex)
+                Debugger.log("🔵 EventList: previewImageItem set with \(imageIds.count) images")
             }
         }
         
@@ -324,7 +325,8 @@ class EventListDrawView: UIView {
     var scrollMultiplier: CGFloat = 1.0  // 滚动倍数（输入到列表移动的比例）
     
     /// 图片圆圈点击回调（传递图片ID）
-    var onImageCircleTap: ((String) -> Void)?
+    // 图片圆圈点击回调：传递所有图片IDs和当前索引
+    var onImageCircleTap: (([String], Int) -> Void)?
     
     // 滚动偏移量（向上滚动时增加）
     var contentOffset: CGFloat = 0 {
@@ -976,11 +978,9 @@ class EventListDrawView: UIView {
                 Debugger.log("🔵 [蓝圈点击] 行: #\(blueIndex)")
                 let record = records[blueIndex]
                 if let attachments = record.attachments, !attachments.isEmpty {
-                    // 取第一张图片的ID
-                    let imageId = attachments[0]
-                    Debugger.success("🔵 [蓝圈点击] 触发图片预览: \(imageId)")
-                    // 触发回调
-                    onImageCircleTap?(imageId)
+                    Debugger.success("🔵 [蓝圈点击] 触发图片预览: \(attachments.count) 张图片")
+                    // 触发回调，传递所有图片ID和初始索引0（点击蓝圈默认显示第一张）
+                    onImageCircleTap?(attachments, 0)
                 }
                 
                 // 吃掉本次触摸，避免触发其他操作
@@ -1458,6 +1458,24 @@ class EventListDrawView: UIView {
                     )
                     context.setFillColor(UIColor.systemBlue.cgColor)
                     context.fillEllipse(in: blueCircleRect)
+                    
+                    // 在蓝色圆圈中显示图片数量
+                    let count = attachments.count
+                    let countText = "\(count)" as NSString
+                    let fontSize: CGFloat = circleRadius * 1.0
+                    let font = UIFont.systemFont(ofSize: fontSize, weight: .bold)
+                    let attributes: [NSAttributedString.Key: Any] = [
+                        .font: font,
+                        .foregroundColor: UIColor.white
+                    ]
+                    let textSize = countText.size(withAttributes: attributes)
+                    let textRect = CGRect(
+                        x: blueCenterX - textSize.width / 2,
+                        y: circleCenterY - textSize.height / 2,
+                        width: textSize.width,
+                        height: textSize.height
+                    )
+                    countText.draw(in: textRect, withAttributes: attributes)
                 }
                 
                 visibleCount += 1
@@ -1522,6 +1540,24 @@ class EventListDrawView: UIView {
                     )
                     context.setFillColor(UIColor.systemBlue.cgColor)
                     context.fillEllipse(in: blueCircleRect)
+                    
+                    // 在蓝色圆圈中显示图片数量
+                    let count = attachments.count
+                    let countText = "\(count)" as NSString
+                    let fontSize: CGFloat = circleRadius * 1.0
+                    let font = UIFont.systemFont(ofSize: fontSize, weight: .bold)
+                    let attributes: [NSAttributedString.Key: Any] = [
+                        .font: font,
+                        .foregroundColor: UIColor.white
+                    ]
+                    let textSize = countText.size(withAttributes: attributes)
+                    let textRect = CGRect(
+                        x: blueCenterX - textSize.width / 2,
+                        y: circleCenterY - textSize.height / 2,
+                        width: textSize.width,
+                        height: textSize.height
+                    )
+                    countText.draw(in: textRect, withAttributes: attributes)
                 }
             }
         }
@@ -1570,6 +1606,24 @@ class EventListDrawView: UIView {
                     )
                     context.setFillColor(UIColor.systemBlue.cgColor)
                     context.fillEllipse(in: blueCircleRect)
+                    
+                    // 在蓝色圆圈中显示图片数量
+                    let count = attachments.count
+                    let countText = "\(count)" as NSString
+                    let fontSize: CGFloat = circleRadius * 1.0
+                    let font = UIFont.systemFont(ofSize: fontSize, weight: .bold)
+                    let attributes: [NSAttributedString.Key: Any] = [
+                        .font: font,
+                        .foregroundColor: UIColor.white
+                    ]
+                    let textSize = countText.size(withAttributes: attributes)
+                    let textRect = CGRect(
+                        x: blueCenterX - textSize.width / 2,
+                        y: circleCenterY - textSize.height / 2,
+                        width: textSize.width,
+                        height: textSize.height
+                    )
+                    countText.draw(in: textRect, withAttributes: attributes)
                 }
             }
         }
@@ -1616,6 +1670,24 @@ class EventListDrawView: UIView {
                 )
                 context.setFillColor(UIColor.systemBlue.cgColor)
                 context.fillEllipse(in: blueCircleRect)
+                
+                // 在蓝色圆圈中显示图片数量
+                let count = attachments.count
+                let countText = "\(count)" as NSString
+                let fontSize: CGFloat = circleRadius * 1.0
+                let font = UIFont.systemFont(ofSize: fontSize, weight: .bold)
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .font: font,
+                    .foregroundColor: UIColor.white
+                ]
+                let textSize = countText.size(withAttributes: attributes)
+                let textRect = CGRect(
+                    x: blueCenterX - textSize.width / 2,
+                    y: circleCenterY - textSize.height / 2,
+                    width: textSize.width,
+                    height: textSize.height
+                )
+                countText.draw(in: textRect, withAttributes: attributes)
             }
         }
 
