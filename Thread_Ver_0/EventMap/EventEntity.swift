@@ -17,8 +17,21 @@ import AppKit
 /// 负责在给定的 CGRect 区域内绘制单个 Record
 /// 由 EventList 调用进行批量绘制
 class EventEntity {
-    static let itemHeight: CGFloat = 60
+    /// 基础文本高度
+    static let baseItemHeight: CGFloat = 60
+    
+    /// 项目间距
     static let itemSpacing: CGFloat = 8
+    
+    /// 保持向后兼容的静态属性
+    static let itemHeight: CGFloat = baseItemHeight
+    
+    /// 动态计算行高（现在不再需要额外高度，因为用圆圈表示）
+    /// - Parameter record: 要显示的记录
+    /// - Returns: 该记录所需的高度
+    static func itemHeight(for record: Record) -> CGFloat {
+        return baseItemHeight
+    }
     
     /// 在指定区域绘制 Record
     /// - Parameters:

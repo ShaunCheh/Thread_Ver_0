@@ -22,6 +22,9 @@ struct EventList: View {
     let showBorder: Bool                  // 是否显示边界
     let scrollMultiplier: CGFloat         // 滚动倍数（输入到列表移动的比例）
     
+    /// 图片预览状态
+    @State private var previewImageItem: ImagePreviewItem? = nil
+    
     /// 初始化 EventList
     /// - Parameters:
     ///   - records: 记录数组
@@ -39,17 +42,33 @@ struct EventList: View {
     
     var body: some View {
         #if os(iOS)
-        EventListViewiOS(records: records, width: width, height: height, showBorder: showBorder, scrollMultiplier: scrollMultiplier)
-            .onAppear {
-                Debugger.log("📋 EventList显示(iOS)，记录数: \(records.count)")
-                Debugger.log("📋 宽度: \(width.map { "\($0)" } ?? "自动")")
-                Debugger.log("📋 高度: \(height.map { "\($0)" } ?? "自动")")
-                Debugger.log("📋 显示边界: \(showBorder)")
-                Debugger.log("📋 滚动倍数: \(scrollMultiplier)x")
-                for (index, record) in records.enumerated() {
-                    Debugger.log("📋 EventEntity[\(index)]: \(record.detail.prefix(30))...")
+        EventListViewiOS(
+            records: records,
+            width: width,
+            height: height,
+            showBorder: showBorder,
+            scrollMultiplier: scrollMultiplier,
+            previewImageItem: $previewImageItem
+        )
+        .sheet(item: $previewImageItem) { item in
+            ImagePreviewSheet(
+                imageId: item.id,
+                onDelete: {
+                    // 图片删除逻辑可以在这里处理
+                    previewImageItem = nil
                 }
+            )
+        }
+        .onAppear {
+            Debugger.log("📋 EventList显示(iOS)，记录数: \(records.count)")
+            Debugger.log("📋 宽度: \(width.map { "\($0)" } ?? "自动")")
+            Debugger.log("📋 高度: \(height.map { "\($0)" } ?? "自动")")
+            Debugger.log("📋 显示边界: \(showBorder)")
+            Debugger.log("📋 滚动倍数: \(scrollMultiplier)x")
+            for (index, record) in records.enumerated() {
+                Debugger.log("📋 EventEntity[\(index)]: \(record.detail.prefix(30))...")
             }
+        }
         #elseif os(macOS)
         EventListViewMacOS(records: records, width: width, height: 500, showBorder: showBorder, scrollMultiplier: scrollMultiplier)
             .onAppear {
@@ -78,6 +97,7 @@ struct EventListViewiOS: UIViewRepresentable {
     let height: CGFloat?
     let showBorder: Bool
     let scrollMultiplier: CGFloat
+    @Binding var previewImageItem: ImagePreviewItem?
     
     func makeUIView(context: Context) -> EventListDrawView {
         let view = EventListDrawView()
@@ -88,6 +108,16 @@ struct EventListViewiOS: UIViewRepresentable {
         view.scrollMultiplier = scrollMultiplier
         view.isMultipleTouchEnabled = true  // 必须允许多点触摸
         view.backgroundColor = .clear
+        
+        // 设置图片圆圈点击回调
+        view.onImageCircleTap = { imageId in
+            Debugger.log("🔵 EventList: onImageCircleTap fired with imageId: \(imageId)")
+            DispatchQueue.main.async {
+                self.previewImageItem = ImagePreviewItem(id: imageId, index: 0)
+                Debugger.log("🔵 EventList: previewImageItem set to \(imageId)")
+            }
+        }
+        
         return view
     }
     
@@ -97,6 +127,16 @@ struct EventListViewiOS: UIViewRepresentable {
         uiView.customHeight = height
         uiView.showBorder = showBorder
         uiView.scrollMultiplier = scrollMultiplier
+        
+        // 更新图片圆圈点击回调
+        uiView.onImageCircleTap = { imageId in
+            Debugger.log("🔵 EventList: onImageCircleTap fired with imageId: \(imageId)")
+            DispatchQueue.main.async {
+                self.previewImageItem = ImagePreviewItem(id: imageId, index: 0)
+                Debugger.log("🔵 EventList: previewImageItem set to \(imageId)")
+            }
+        }
+        
         uiView.setNeedsDisplay()  // 触发重绘
     }
 }
@@ -282,6 +322,9 @@ class EventListDrawView: UIView {
     }
     
     var scrollMultiplier: CGFloat = 1.0  // 滚动倍数（输入到列表移动的比例）
+    
+    /// 图片圆圈点击回调（传递图片ID）
+    var onImageCircleTap: ((String) -> Void)?
     
     // 滚动偏移量（向上滚动时增加）
     var contentOffset: CGFloat = 0 {
@@ -471,6 +514,110 @@ class EventListDrawView: UIView {
             // 命中检测
             let dx = point.x - redCenterX
             let dy = point.y - redCenterY
+            if (dx * dx + dy * dy) <= circleRadius * circleRadius {
+                return originalIndex
+            }
+
+            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
+            if itemRect.minY > drawingBounds.maxY { break }
+        }
+        return nil
+    }
+    
+    /// 检测点击位置是否在某个蓝色圆圈上（用于图片预览）
+    /// - Returns: record索引，如果点击到蓝色圆圈
+    private func checkBlueCircleTap(at point: CGPoint) -> Int? {
+        let drawingWidth = customWidth ?? bounds.width
+        let drawingHeight = customHeight ?? bounds.height
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+
+        // 优先检测：若存在顶部/底部堆叠或单锚并贴边，使用固定 rect 的蓝圈命中
+        do {
+            let circleRadius: CGFloat = 12
+            let spacing: CGFloat = 8
+            if !pinnedTopIndices.isEmpty {
+                for (stackIdx, aIndex) in pinnedTopIndices.enumerated() {
+                    let record = records[aIndex]
+                    // 只有有附件的记录才有蓝色圆圈
+                    guard let attachments = record.attachments, !attachments.isEmpty else { continue }
+                    
+                    let pinnedRect = anchoredPinnedRect(in: drawingBounds, stackOffset: stackIdx)
+                    let greenCenterX = pinnedRect.maxX - circleRadius - 8
+                    let greenCenterY = pinnedRect.midY
+                    let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+                    let blueCenterX = redCenterX - (2 * circleRadius + spacing)
+                    let dx = point.x - blueCenterX
+                    let dy = point.y - greenCenterY
+                    if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+                }
+            }
+            if !pinnedBottomIndices.isEmpty {
+                for (stackIdx, aIndex) in pinnedBottomIndices.enumerated() {
+                    let record = records[aIndex]
+                    guard let attachments = record.attachments, !attachments.isEmpty else { continue }
+                    
+                    let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackIdx)
+                    let greenCenterX = pinnedRect.maxX - circleRadius - 8
+                    let greenCenterY = pinnedRect.midY
+                    let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+                    let blueCenterX = redCenterX - (2 * circleRadius + spacing)
+                    let dx = point.x - blueCenterX
+                    let dy = point.y - greenCenterY
+                    if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+                }
+            }
+            if let aIndex = anchoredIndex, anchoredEdge != .none {
+                let record = records[aIndex]
+                guard let attachments = record.attachments, !attachments.isEmpty else { return nil }
+                
+                let pinnedRect = anchoredPinnedRect(in: drawingBounds)
+                let greenCenterX = pinnedRect.maxX - circleRadius - 8
+                let greenCenterY = pinnedRect.midY
+                let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+                let blueCenterX = redCenterX - (2 * circleRadius + spacing)
+                let dx = point.x - blueCenterX
+                let dy = point.y - greenCenterY
+                if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+            }
+        }
+
+        var yOffset: CGFloat = 12 - contentOffset
+        let circleRadius: CGFloat = 12
+        let spacing: CGFloat = 8
+
+        for (index, record) in records.reversed().enumerated() {
+            let itemRect = CGRect(
+                x: drawingBounds.minX + 12,
+                y: drawingBounds.minY + yOffset,
+                width: drawingBounds.width - 24,
+                height: EventEntity.itemHeight
+            )
+
+            let originalIndex = records.count - 1 - index
+            if pinnedTopIndices.contains(originalIndex)
+                || pinnedBottomIndices.contains(originalIndex)
+                || (anchoredIndex == originalIndex && anchoredEdge != .none) {
+                yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
+                if itemRect.minY > drawingBounds.maxY { break }
+                continue
+            }
+
+            // 只有有附件的记录才有蓝色圆圈
+            guard let attachments = record.attachments, !attachments.isEmpty else {
+                yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
+                if itemRect.minY > drawingBounds.maxY { break }
+                continue
+            }
+
+            // 计算蓝圈中心：位于红圈左侧
+            let greenCenterX = itemRect.maxX - circleRadius - 8
+            let greenCenterY = itemRect.midY
+            let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+            let blueCenterX = redCenterX - (2 * circleRadius + spacing)
+
+            // 命中检测
+            let dx = point.x - blueCenterX
+            let dy = point.y - greenCenterY
             if (dx * dx + dy * dy) <= circleRadius * circleRadius {
                 return originalIndex
             }
@@ -822,6 +969,28 @@ class EventListDrawView: UIView {
         for touch in touches {
             let touchLocation = touch.location(in: self)
             latestTouchPositions[touch] = touchLocation
+            
+            // 最优先检测蓝色圆圈（图片预览）
+            if let blueIndex = checkBlueCircleTap(at: touchLocation) {
+                // 明确打印：蓝色圆圈被点击
+                Debugger.log("🔵 [蓝圈点击] 行: #\(blueIndex)")
+                let record = records[blueIndex]
+                if let attachments = record.attachments, !attachments.isEmpty {
+                    // 取第一张图片的ID
+                    let imageId = attachments[0]
+                    Debugger.success("🔵 [蓝圈点击] 触发图片预览: \(imageId)")
+                    // 触发回调
+                    onImageCircleTap?(imageId)
+                }
+                
+                // 吃掉本次触摸，避免触发其他操作
+                class BlueTapResponder: TouchResponder {
+                    func handleMove(touch: UITouch, in view: UIView) {}
+                    func handleEnd(touch: UITouch) {}
+                }
+                touchResponders[touch] = BlueTapResponder()
+                continue
+            }
             
             // 优先检测红色圆圈（被选中状态：蓝色高亮）
             if let redIndex = checkRedCircleTap(at: touchLocation) {
@@ -1278,6 +1447,19 @@ class EventListDrawView: UIView {
                 context.setFillColor(UIColor.red.cgColor)
                 context.fillEllipse(in: redCircleRect)
                 
+                // 如果有图片附件，在红色圆形左侧绘制蓝色圆形
+                if let attachments = record.attachments, !attachments.isEmpty {
+                    let blueCenterX = redCenterX - (2 * circleRadius + spacing)
+                    let blueCircleRect = CGRect(
+                        x: blueCenterX - circleRadius,
+                        y: circleCenterY - circleRadius,
+                        width: circleRadius * 2,
+                        height: circleRadius * 2
+                    )
+                    context.setFillColor(UIColor.systemBlue.cgColor)
+                    context.fillEllipse(in: blueCircleRect)
+                }
+                
                 visibleCount += 1
             } else {
                 // 不在可见区域内，跳过绘制
@@ -1328,6 +1510,19 @@ class EventListDrawView: UIView {
                 )
                 context.setFillColor(UIColor.red.cgColor)
                 context.fillEllipse(in: redCircleRect)
+                
+                // 如果有图片附件，在红色圆形左侧绘制蓝色圆形
+                if let attachments = record.attachments, !attachments.isEmpty {
+                    let blueCenterX = redCenterX - (2 * circleRadius + spacing)
+                    let blueCircleRect = CGRect(
+                        x: blueCenterX - circleRadius,
+                        y: circleCenterY - circleRadius,
+                        width: circleRadius * 2,
+                        height: circleRadius * 2
+                    )
+                    context.setFillColor(UIColor.systemBlue.cgColor)
+                    context.fillEllipse(in: blueCircleRect)
+                }
             }
         }
 
@@ -1363,6 +1558,19 @@ class EventListDrawView: UIView {
                 )
                 context.setFillColor(UIColor.red.cgColor)
                 context.fillEllipse(in: redCircleRect)
+                
+                // 如果有图片附件，在红色圆形左侧绘制蓝色圆形
+                if let attachments = record.attachments, !attachments.isEmpty {
+                    let blueCenterX = redCenterX - (2 * circleRadius + spacing)
+                    let blueCircleRect = CGRect(
+                        x: blueCenterX - circleRadius,
+                        y: circleCenterY - circleRadius,
+                        width: circleRadius * 2,
+                        height: circleRadius * 2
+                    )
+                    context.setFillColor(UIColor.systemBlue.cgColor)
+                    context.fillEllipse(in: blueCircleRect)
+                }
             }
         }
 
@@ -1396,6 +1604,19 @@ class EventListDrawView: UIView {
             )
             context.setFillColor(UIColor.red.cgColor)
             context.fillEllipse(in: redCircleRect)
+            
+            // 如果有图片附件，在红色圆形左侧绘制蓝色圆形
+            if let attachments = record.attachments, !attachments.isEmpty {
+                let blueCenterX = redCenterX - (2 * circleRadius + spacing)
+                let blueCircleRect = CGRect(
+                    x: blueCenterX - circleRadius,
+                    y: circleCenterY - circleRadius,
+                    width: circleRadius * 2,
+                    height: circleRadius * 2
+                )
+                context.setFillColor(UIColor.systemBlue.cgColor)
+                context.fillEllipse(in: blueCircleRect)
+            }
         }
 
         // 绘制圆圈连线，显示锁定触摸与圆圈的关联（仅绿色圆圈拖拽时）
@@ -2025,6 +2246,20 @@ class EventListDrawViewMac: NSView {
                 
                 context.setFillColor(NSColor.green.cgColor)
                 context.fillEllipse(in: circleRect)
+                
+                // 如果有图片附件，在绿色圆形左侧绘制蓝色圆形
+                if let attachments = record.attachments, !attachments.isEmpty {
+                    let spacing: CGFloat = 4
+                    let blueCenterX = circleCenterX - (2 * circleRadius + spacing)
+                    let blueCircleRect = CGRect(
+                        x: blueCenterX - circleRadius,
+                        y: circleCenterY - circleRadius,
+                        width: circleRadius * 2,
+                        height: circleRadius * 2
+                    )
+                    context.setFillColor(NSColor.systemBlue.cgColor)
+                    context.fillEllipse(in: blueCircleRect)
+                }
                 
                 visibleCount += 1
             } else {
