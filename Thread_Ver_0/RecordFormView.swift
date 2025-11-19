@@ -6,6 +6,9 @@
 //
 
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 struct RecordFormView: View {
     // 移除 @ObservedObject 以避免不必要的视图重绘
@@ -18,6 +21,7 @@ struct RecordFormView: View {
     @State private var alertMessage = ""
     @State private var alertTitle = ""
     @FocusState private var isDetailFocused: Bool
+    @State private var imageAttachments: [String] = []  // 存储图片附件的时间戳ID
     let refreshTrigger: Int
     // 是否被用户手动调整过时间（包括调整DatePicker或点击“当前”按钮）
     @State private var userAdjustedTime: Bool = false
@@ -135,8 +139,31 @@ struct RecordFormView: View {
             
             // Detail输入框
             VStack(alignment: .leading, spacing: 8) {
-                Text("Detail:")
-                    .font(.headline)
+                HStack {
+                    Text("Detail:")
+                        .font(.headline)
+                    
+                    #if os(iOS)
+                    Spacer()
+                    
+                    // iOS专用：粘贴图片按钮
+                    Button(action: {
+                        checkAndPasteImageFromClipboard()
+                    }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "photo.on.rectangle.angled")
+                            Text("粘贴图片")
+                        }
+                        .font(.caption)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.blue.opacity(0.1))
+                        .foregroundColor(.blue)
+                        .cornerRadius(4)
+                    }
+                    .buttonStyle(.plain)
+                    #endif
+                }
                 
                 #if os(macOS)
                 TextEditor(text: $detailText)
@@ -149,6 +176,9 @@ struct RecordFormView: View {
                         RoundedRectangle(cornerRadius: 8)
                             .stroke(Color.gray.opacity(0.3), lineWidth: 1)
                     )
+                    .onPasteCommand(of: [.image, .plainText]) { providers in
+                        handlePaste(providers: providers)
+                    }
                 #elseif os(iOS)
                 TextEditor(text: $detailText)
                     .font(.body)
@@ -228,6 +258,98 @@ struct RecordFormView: View {
     
     // MARK: - Helper Functions
     
+    #if os(iOS)
+    /// iOS专用：检查剪贴板并粘贴图片
+    private func checkAndPasteImageFromClipboard() {
+        let pasteboard = UIPasteboard.general
+        
+        // 检查剪贴板是否有图片
+        guard pasteboard.hasImages, let image = pasteboard.image else {
+            Debugger.log("🖼️ 剪贴板中没有图片")
+            alertTitle = "无图片"
+            alertMessage = "剪贴板中没有图片，请先复制一张图片"
+            showingAlert = true
+            return
+        }
+        
+        Debugger.log("🖼️ 检测到剪贴板中有图片")
+        
+        // 将 UIImage 转换为 PNG 数据
+        guard let imageData = image.pngData() else {
+            Debugger.error("🖼️ 无法将图片转换为PNG数据")
+            alertTitle = "转换失败"
+            alertMessage = "无法处理该图片"
+            showingAlert = true
+            return
+        }
+        
+        Debugger.log("🖼️ 图片数据大小: \(imageData.count) 字节")
+        
+        // 生成时间戳（粘贴时的时间）
+        let pasteTimestamp = formatDateToRecordTime(Date())
+        Debugger.log("🖼️ 粘贴时间戳: \(pasteTimestamp)")
+        
+        // 保存图片
+        let result = RecordFileWriter.saveImage(imageData, timestamp: pasteTimestamp)
+        
+        switch result {
+        case .success(let imageId):
+            imageAttachments.append(imageId)
+            Debugger.success("🖼️ 图片保存成功，ID: \(imageId)")
+            Debugger.log("🖼️ 当前附件数量: \(imageAttachments.count)")
+            
+            alertTitle = "图片已添加 ✅"
+            alertMessage = "图片已成功添加到附件列表\n当前附件数: \(imageAttachments.count)"
+            showingAlert = true
+        case .failure(let error):
+            Debugger.error("🖼️ 图片保存失败: \(error.localizedDescription)")
+            alertTitle = "保存失败"
+            alertMessage = error.localizedDescription
+            showingAlert = true
+        }
+    }
+    #endif
+    
+    /// 处理粘贴事件
+    private func handlePaste(providers: [NSItemProvider]) {
+        // 优先检查图片
+        if let imageProvider = providers.first(where: { $0.hasItemConformingToTypeIdentifier("public.image") }) {
+            handleImagePaste(imageProvider)
+        }
+    }
+    
+    /// 处理图片粘贴
+    private func handleImagePaste(_ provider: NSItemProvider) {
+        Debugger.log("🖼️ 检测到图片粘贴")
+        
+        provider.loadDataRepresentation(forTypeIdentifier: "public.image") { data, error in
+            guard let imageData = data, error == nil else {
+                Debugger.error("🖼️ 加载图片数据失败: \(error?.localizedDescription ?? "未知错误")")
+                return
+            }
+            
+            Debugger.log("🖼️ 图片数据大小: \(imageData.count) 字节")
+            
+            // 生成时间戳（粘贴时的时间）
+            let pasteTimestamp = formatDateToRecordTime(Date())
+            Debugger.log("🖼️ 粘贴时间戳: \(pasteTimestamp)")
+            
+            // 保存图片
+            let result = RecordFileWriter.saveImage(imageData, timestamp: pasteTimestamp)
+            
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let imageId):
+                    self.imageAttachments.append(imageId)
+                    Debugger.success("🖼️ 图片保存成功，ID: \(imageId)")
+                    Debugger.log("🖼️ 当前附件数量: \(self.imageAttachments.count)")
+                case .failure(let error):
+                    Debugger.error("🖼️ 图片保存失败: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+    
     /// 格式化日期为 Record 的 time 格式（yyyyMMdd_HHmmss）
     private func formatDateToRecordTime(_ date: Date) -> String {
         let formatter = DateFormatter()
@@ -269,9 +391,18 @@ struct RecordFormView: View {
         Debugger.log("创建记录...")
         Debugger.log("记录类型: \(selectedType.rawValue)")
         Debugger.log("记录时间: \(formatDateToRecordTime(selectedDate))")
-        let record = Record(type: selectedType, detail: trimmedDetail, customDate: selectedDate)
+        Debugger.log("图片附件数量: \(imageAttachments.count)")
+        let record = Record(
+            type: selectedType, 
+            detail: trimmedDetail, 
+            customDate: selectedDate,
+            attachments: imageAttachments.isEmpty ? nil : imageAttachments
+        )
         Debugger.success("记录创建成功，UUID: \(record.uuid)")
         Debugger.success("记录时间: \(record.time)")
+        if let attachments = record.attachments {
+            Debugger.success("记录附件: \(attachments.joined(separator: ", "))")
+        }
         
         // 写入文件（仅写入：所选文件夹下的 defaultStore1.txt，使用 JSON 数组格式）
         Debugger.log("调用 RecordFileWriter.appendRecordToFolderStore...")
@@ -328,6 +459,7 @@ struct RecordFormView: View {
             Debugger.log("清空表单")
             detailText = ""
             selectedType = .cue
+            imageAttachments = []  // 清空图片附件列表
             // 重置为当前时间（程序性变更），并重置手动标记，便于下次切换可自动刷新
             isProgrammaticDateChange = true
             selectedDate = Date()

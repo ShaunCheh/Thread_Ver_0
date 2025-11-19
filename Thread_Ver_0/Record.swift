@@ -29,13 +29,14 @@ struct Record: Codable {
     let type: RecordType
     let detail: String
     let preceding: String?
+    let attachments: [String]?  // 图片附件ID数组（时间戳格式：yyyyMMdd_HHmmss）
     
     enum RecordType: String, Codable {
         case cue = "cue"
         case move = "move"
     }
     
-    init(type: RecordType, detail: String, preceding: String? = nil) {
+    init(type: RecordType, detail: String, preceding: String? = nil, attachments: [String]? = nil) {
         self.uuid = UUID().uuidString
         
         // 格式化时间为 YYYYMMdd_HHmmss (24小时制)
@@ -47,10 +48,11 @@ struct Record: Codable {
         self.type = type
         self.detail = detail
         self.preceding = preceding
+        self.attachments = attachments
     }
     
     /// 使用自定义时间创建记录
-    init(type: RecordType, detail: String, customDate: Date, preceding: String? = nil) {
+    init(type: RecordType, detail: String, customDate: Date, preceding: String? = nil, attachments: [String]? = nil) {
         self.uuid = UUID().uuidString
         
         // 格式化自定义时间为 YYYYMMdd_HHmmss (24小时制)
@@ -62,6 +64,7 @@ struct Record: Codable {
         self.type = type
         self.detail = detail
         self.preceding = preceding
+        self.attachments = attachments
     }
     
     /// 转换为JSON字符串，末尾添加;分隔符
@@ -119,6 +122,50 @@ struct Edge: Codable, Hashable, Identifiable {
 
 // MARK: - File Writer
 class RecordFileWriter {
+    
+    /// 保存图片到选定文件夹下的 img 子目录
+    /// - Parameters:
+    ///   - imageData: 图片数据
+    ///   - timestamp: 时间戳（格式：yyyyMMdd_HHmmss）
+    /// - Returns: 成功返回图片ID（时间戳），失败返回错误
+    static func saveImage(_ imageData: Data, timestamp: String) -> Result<String, RecordError> {
+        guard let folderURL = Config.shared.getAccessibleFolderURL() else {
+            Debugger.error("🖼️ 无法获取文件夹URL")
+            return .failure(.writeFailed(NSError(domain: "RecordFileWriter", code: -20, userInfo: [NSLocalizedDescriptionKey: "无法获取文件夹访问权限"])))
+        }
+        
+        let didStartAccessing = folderURL.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccessing {
+                folderURL.stopAccessingSecurityScopedResource()
+            }
+        }
+        
+        // 创建 img 文件夹
+        let imgFolderURL = folderURL.appendingPathComponent("img")
+        let fileManager = FileManager.default
+        
+        do {
+            let imgFolderExists = fileManager.fileExists(atPath: imgFolderURL.path)
+            Debugger.log("🖼️ 检测 img 文件夹存在性: \(imgFolderExists ? "已存在" : "不存在")")
+            
+            if !imgFolderExists {
+                Debugger.log("🖼️ 开始创建 img 文件夹...")
+                try fileManager.createDirectory(at: imgFolderURL, withIntermediateDirectories: true, attributes: nil)
+                Debugger.success("🖼️ img 文件夹创建成功")
+            }
+            
+            // 保存图片文件（使用 .png 扩展名）
+            let imageFileURL = imgFolderURL.appendingPathComponent("\(timestamp).png")
+            try imageData.write(to: imageFileURL)
+            Debugger.success("🖼️ 图片保存成功: \(timestamp).png")
+            
+            return .success(timestamp)
+        } catch {
+            Debugger.error("🖼️ 保存图片失败: \(error.localizedDescription)")
+            return .failure(.writeFailed(error))
+        }
+    }
     
     /// 将记录追加到指定文件
     /// 同时追加记录到原文件和文件夹中的 defaultStore1.txt
