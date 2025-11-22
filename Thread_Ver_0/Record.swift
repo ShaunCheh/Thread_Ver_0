@@ -23,7 +23,7 @@ Form
 import Foundation
 
 // MARK: - Record Model
-struct Record: Codable {
+struct Record: Codable, Identifiable {
     let uuid: String
     let time: String
     let type: RecordType
@@ -31,6 +31,8 @@ struct Record: Codable {
     let preceding: String?
     let attachments: [String]?  // 图片附件ID数组（时间戳格式：yyyyMMdd_HHmmss）
     let threadRefs: [String]?   // 关联的 Thread UUID 列表，可为空
+    
+    var id: String { uuid }
     
     enum RecordType: String, Codable {
         case cue = "cue"
@@ -63,6 +65,17 @@ struct Record: Codable {
         formatter.dateFormat = "yyyyMMdd_HHmmss"
         self.time = formatter.string(from: customDate)
         
+        self.type = type
+        self.detail = detail
+        self.preceding = preceding
+        self.attachments = attachments
+        self.threadRefs = threadRefs
+    }
+    
+    /// 使用既有 uuid/time 初始化记录（编辑场景）
+    init(uuid: String, time: String, type: RecordType, detail: String, preceding: String? = nil, attachments: [String]? = nil, threadRefs: [String]? = nil) {
+        self.uuid = uuid
+        self.time = time
         self.type = type
         self.detail = detail
         self.preceding = preceding
@@ -294,6 +307,70 @@ class RecordFileWriter {
         } catch {
             Debugger.error("📁 写入 defaultStore1.txt 失败: \(error.localizedDescription)")
             Debugger.error("📁 错误详情: \(error)")
+            return .failure(.writeFailed(error))
+        }
+    }
+    
+    /// 更新已存在的记录（根据 uuid 替换）
+    static func updateRecordInFolderStore(_ updatedRecord: Record) -> Result<Void, RecordError> {
+        guard let folderPath = Config.shared.selectedFolderPath else {
+            Debugger.error("📁 未选择文件夹，无法更新 defaultStore1.txt")
+            return .failure(.writeFailed(NSError(domain: "RecordFileWriter", code: -30, userInfo: [NSLocalizedDescriptionKey: "未选择文件夹"])))
+        }
+        
+        Debugger.log("📁 [更新] 文件夹路径: \(folderPath)")
+        
+        guard let folderURL = Config.shared.getAccessibleFolderURL() else {
+            Debugger.error("📁 无法获取文件夹URL")
+            return .failure(.writeFailed(NSError(domain: "RecordFileWriter", code: -31, userInfo: [NSLocalizedDescriptionKey: "无法获取文件夹访问权限"])))
+        }
+        
+        let didStartAccessing = folderURL.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccessing {
+                folderURL.stopAccessingSecurityScopedResource()
+                Debugger.log("📁 停止文件夹安全作用域资源访问")
+            }
+        }
+        
+        let fileURL = folderURL.appendingPathComponent("defaultStore1.txt")
+        let fileManager = Foundation.FileManager.default
+        
+        do {
+            guard fileManager.fileExists(atPath: fileURL.path) else {
+                Debugger.error("📁 [更新] 文件不存在: \(fileURL.path)")
+                return .failure(.recordNotFound)
+            }
+            
+            let content = try String(contentsOf: fileURL, encoding: .utf8)
+            guard let data = content.data(using: .utf8) else {
+                Debugger.error("📁 [更新] 无法将文件内容转换为 Data")
+                return .failure(.encodingFailed)
+            }
+            
+            var records = try JSONDecoder().decode([Record].self, from: data)
+            guard let index = records.firstIndex(where: { $0.uuid == updatedRecord.uuid }) else {
+                Debugger.error("📁 [更新] 未找到匹配记录 uuid=\(updatedRecord.uuid)")
+                return .failure(.recordNotFound)
+            }
+            
+            records[index] = updatedRecord
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let jsonData = try encoder.encode(records)
+            guard let jsonString = String(data: jsonData, encoding: .utf8) else {
+                Debugger.error("📁 [更新] 无法转换编码后的数据为字符串")
+                return .failure(.encodingFailed)
+            }
+            
+            try jsonString.write(to: fileURL, atomically: true, encoding: .utf8)
+            Debugger.success("📁 [更新] 记录更新成功")
+            return .success(())
+        } catch let error as DecodingError {
+            Debugger.error("📁 [更新] 解码失败: \(error.localizedDescription)")
+            return .failure(.readFailed(error))
+        } catch {
+            Debugger.error("📁 [更新] 写入失败: \(error.localizedDescription)")
             return .failure(.writeFailed(error))
         }
     }
@@ -603,6 +680,8 @@ class RecordFileWriter {
     enum RecordError: LocalizedError {
         case encodingFailed
         case writeFailed(Error)
+        case readFailed(Error)
+        case recordNotFound
         
         var errorDescription: String? {
             switch self {
@@ -610,6 +689,10 @@ class RecordFileWriter {
                 return "无法编码记录为JSON格式"
             case .writeFailed(let error):
                 return "写入文件失败: \(error.localizedDescription)"
+            case .readFailed(let error):
+                return "读取文件失败: \(error.localizedDescription)"
+            case .recordNotFound:
+                return "未找到需要更新的记录"
             }
         }
     }

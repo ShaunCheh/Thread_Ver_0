@@ -24,6 +24,8 @@ struct EventList: View {
     
     /// 图片预览状态
     @State private var previewImageItem: ImagePreviewItem? = nil
+    /// 记录编辑状态
+    @State private var editingRecord: Record? = nil
     
     /// 初始化 EventList
     /// - Parameters:
@@ -48,7 +50,8 @@ struct EventList: View {
             height: height,
             showBorder: showBorder,
             scrollMultiplier: scrollMultiplier,
-            previewImageItem: $previewImageItem
+            previewImageItem: $previewImageItem,
+            editingRecord: $editingRecord
         )
         .sheet(item: $previewImageItem) { item in
             ImagePreviewSheet(
@@ -68,6 +71,11 @@ struct EventList: View {
             Debugger.log("📋 滚动倍数: \(scrollMultiplier)x")
             for (index, record) in records.enumerated() {
                 Debugger.log("📋 EventEntity[\(index)]: \(record.detail.prefix(30))...")
+            }
+        }
+        .sheet(item: $editingRecord) { record in
+            RecordEditSheet(record: record) {
+                Debugger.log("🧵 编辑完成，记录 uuid=\(record.uuid)")
             }
         }
         #elseif os(macOS)
@@ -99,6 +107,7 @@ struct EventListViewiOS: UIViewRepresentable {
     let showBorder: Bool
     let scrollMultiplier: CGFloat
     @Binding var previewImageItem: ImagePreviewItem?
+    @Binding var editingRecord: Record?
     
     func makeUIView(context: Context) -> EventListDrawView {
         let view = EventListDrawView()
@@ -118,6 +127,12 @@ struct EventListViewiOS: UIViewRepresentable {
                 Debugger.log("🔵 EventList: previewImageItem set with \(imageIds.count) images")
             }
         }
+        view.onEditCircleTap = { record in
+            Debugger.log("🟠 EventList: onEditCircleTap fired for uuid=\(record.uuid)")
+            DispatchQueue.main.async {
+                self.editingRecord = record
+            }
+        }
         
         return view
     }
@@ -135,6 +150,12 @@ struct EventListViewiOS: UIViewRepresentable {
             DispatchQueue.main.async {
                 self.previewImageItem = ImagePreviewItem(id: imageIds[clickedIndex], imageIds: imageIds, index: clickedIndex)
                 Debugger.log("🔵 EventList: previewImageItem set with \(imageIds.count) images")
+            }
+        }
+        uiView.onEditCircleTap = { record in
+            Debugger.log("🟠 EventList: onEditCircleTap fired for uuid=\(record.uuid)")
+            DispatchQueue.main.async {
+                self.editingRecord = record
             }
         }
         
@@ -327,6 +348,7 @@ class EventListDrawView: UIView {
     /// 图片圆圈点击回调（传递图片ID）
     // 图片圆圈点击回调：传递所有图片IDs和当前索引
     var onImageCircleTap: (([String], Int) -> Void)?
+    var onEditCircleTap: ((Record) -> Void)?
     
     // 滚动偏移量（向上滚动时增加）
     var contentOffset: CGFloat = 0 {
@@ -526,6 +548,89 @@ class EventListDrawView: UIView {
         return nil
     }
     
+    /// 检测点击位置是否在某个橙色圆圈上（编辑）
+    private func checkEditCircleTap(at point: CGPoint) -> Int? {
+        let drawingWidth = customWidth ?? bounds.width
+        let drawingHeight = customHeight ?? bounds.height
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+        
+        do {
+            let circleRadius: CGFloat = 12
+            let spacing: CGFloat = 8
+            if !pinnedTopIndices.isEmpty {
+                for (stackIdx, aIndex) in pinnedTopIndices.enumerated() {
+                    let pinnedRect = anchoredPinnedRect(in: drawingBounds, stackOffset: stackIdx)
+                    let greenCenterX = pinnedRect.maxX - circleRadius - 8
+                    let greenCenterY = pinnedRect.midY
+                    let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+                    let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+                    let dx = point.x - orangeCenterX
+                    let dy = point.y - greenCenterY
+                    if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+                }
+            }
+            if !pinnedBottomIndices.isEmpty {
+                for (stackIdx, aIndex) in pinnedBottomIndices.enumerated() {
+                    let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackIdx)
+                    let greenCenterX = pinnedRect.maxX - circleRadius - 8
+                    let greenCenterY = pinnedRect.midY
+                    let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+                    let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+                    let dx = point.x - orangeCenterX
+                    let dy = point.y - greenCenterY
+                    if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+                }
+            }
+            if let aIndex = anchoredIndex, anchoredEdge != .none {
+                let pinnedRect = anchoredPinnedRect(in: drawingBounds)
+                let greenCenterX = pinnedRect.maxX - circleRadius - 8
+                let greenCenterY = pinnedRect.midY
+                let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+                let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+                let dx = point.x - orangeCenterX
+                let dy = point.y - greenCenterY
+                if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+            }
+        }
+        
+        var yOffset: CGFloat = 12 - contentOffset
+        let circleRadius: CGFloat = 12
+        let spacing: CGFloat = 8
+        
+        for (index, _) in records.reversed().enumerated() {
+            let itemRect = CGRect(
+                x: drawingBounds.minX + 12,
+                y: drawingBounds.minY + yOffset,
+                width: drawingBounds.width - 24,
+                height: EventEntity.itemHeight
+            )
+            
+            let originalIndex = records.count - 1 - index
+            if pinnedTopIndices.contains(originalIndex)
+                || pinnedBottomIndices.contains(originalIndex)
+                || (anchoredIndex == originalIndex && anchoredEdge != .none) {
+                yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
+                if itemRect.minY > drawingBounds.maxY { break }
+                continue
+            }
+            
+            let greenCenterX = itemRect.maxX - circleRadius - 8
+            let greenCenterY = itemRect.midY
+            let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+            let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+            
+            let dx = point.x - orangeCenterX
+            let dy = point.y - greenCenterY
+            if (dx * dx + dy * dy) <= circleRadius * circleRadius {
+                return originalIndex
+            }
+            
+            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
+            if itemRect.minY > drawingBounds.maxY { break }
+        }
+        return nil
+    }
+    
     /// 检测点击位置是否在某个蓝色圆圈上（用于图片预览）
     /// - Returns: record索引，如果点击到蓝色圆圈
     private func checkBlueCircleTap(at point: CGPoint) -> Int? {
@@ -547,7 +652,8 @@ class EventListDrawView: UIView {
                     let greenCenterX = pinnedRect.maxX - circleRadius - 8
                     let greenCenterY = pinnedRect.midY
                     let redCenterX = greenCenterX - (2 * circleRadius + spacing)
-                    let blueCenterX = redCenterX - (2 * circleRadius + spacing)
+                    let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+                    let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
                     let dx = point.x - blueCenterX
                     let dy = point.y - greenCenterY
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
@@ -562,7 +668,8 @@ class EventListDrawView: UIView {
                     let greenCenterX = pinnedRect.maxX - circleRadius - 8
                     let greenCenterY = pinnedRect.midY
                     let redCenterX = greenCenterX - (2 * circleRadius + spacing)
-                    let blueCenterX = redCenterX - (2 * circleRadius + spacing)
+                    let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+                    let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
                     let dx = point.x - blueCenterX
                     let dy = point.y - greenCenterY
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
@@ -576,7 +683,8 @@ class EventListDrawView: UIView {
                 let greenCenterX = pinnedRect.maxX - circleRadius - 8
                 let greenCenterY = pinnedRect.midY
                 let redCenterX = greenCenterX - (2 * circleRadius + spacing)
-                let blueCenterX = redCenterX - (2 * circleRadius + spacing)
+                let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+                let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
                 let dx = point.x - blueCenterX
                 let dy = point.y - greenCenterY
                 if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
@@ -611,11 +719,12 @@ class EventListDrawView: UIView {
                 continue
             }
 
-            // 计算蓝圈中心：位于红圈左侧
+            // 计算蓝圈中心：位于橙圈左侧
             let greenCenterX = itemRect.maxX - circleRadius - 8
             let greenCenterY = itemRect.midY
             let redCenterX = greenCenterX - (2 * circleRadius + spacing)
-            let blueCenterX = redCenterX - (2 * circleRadius + spacing)
+            let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+            let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
 
             // 命中检测
             let dx = point.x - blueCenterX
@@ -989,6 +1098,23 @@ class EventListDrawView: UIView {
                     func handleEnd(touch: UITouch) {}
                 }
                 touchResponders[touch] = BlueTapResponder()
+                continue
+            }
+            
+            // 优先检测橙色圆圈（编辑记录）
+            if let editIndex = checkEditCircleTap(at: touchLocation) {
+                Debugger.log("🟠 [橙圈点击] 行: #\(editIndex)")
+                if editIndex >= 0, editIndex < records.count {
+                    let record = records[editIndex]
+                    DispatchQueue.main.async { [weak self] in
+                        self?.onEditCircleTap?(record)
+                    }
+                }
+                class EditTapResponder: TouchResponder {
+                    func handleMove(touch: UITouch, in view: UIView) {}
+                    func handleEnd(touch: UITouch) {}
+                }
+                touchResponders[touch] = EditTapResponder()
                 continue
             }
             
@@ -1423,21 +1549,21 @@ class EventListDrawView: UIView {
                 
                 // 在右边绘制绿色圆形（垂直居中）
                 let circleRadius: CGFloat = 12
-                let circleCenterX = itemRect.maxX - circleRadius - 8  // 距离右边 8px
+                let spacing: CGFloat = 8
+                let greenCenterX = itemRect.maxX - circleRadius - 8  // 距离右边 8px
                 let circleCenterY = itemRect.midY  // 垂直居中
-                let circleRect = CGRect(
-                    x: circleCenterX - circleRadius,
+                let greenCircleRect = CGRect(
+                    x: greenCenterX - circleRadius,
                     y: circleCenterY - circleRadius,
                     width: circleRadius * 2,
                     height: circleRadius * 2
                 )
                 
                 context.setFillColor(UIColor.green.cgColor)
-                context.fillEllipse(in: circleRect)
+                context.fillEllipse(in: greenCircleRect)
 
-                // 在绿色圆形左侧绘制红色圆形
-                let spacing: CGFloat = 8
-                let redCenterX = circleCenterX - (2 * circleRadius + spacing)
+                // 红色圆圈（选中）
+                let redCenterX = greenCenterX - (2 * circleRadius + spacing)
                 let redCircleRect = CGRect(
                     x: redCenterX - circleRadius,
                     y: circleCenterY - circleRadius,
@@ -1447,9 +1573,20 @@ class EventListDrawView: UIView {
                 context.setFillColor(UIColor.red.cgColor)
                 context.fillEllipse(in: redCircleRect)
                 
-                // 如果有图片附件，在红色圆形左侧绘制蓝色圆形
+                // 橙色圆圈（编辑）
+                let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+                let orangeCircleRect = CGRect(
+                    x: orangeCenterX - circleRadius,
+                    y: circleCenterY - circleRadius,
+                    width: circleRadius * 2,
+                    height: circleRadius * 2
+                )
+                context.setFillColor(UIColor.orange.cgColor)
+                context.fillEllipse(in: orangeCircleRect)
+                
+                // 蓝色圆圈（图片附件）
                 if let attachments = record.attachments, !attachments.isEmpty {
-                    let blueCenterX = redCenterX - (2 * circleRadius + spacing)
+                    let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
                     let blueCircleRect = CGRect(
                         x: blueCenterX - circleRadius,
                         y: circleCenterY - circleRadius,
@@ -1459,7 +1596,6 @@ class EventListDrawView: UIView {
                     context.setFillColor(UIColor.systemBlue.cgColor)
                     context.fillEllipse(in: blueCircleRect)
                     
-                    // 在蓝色圆圈中显示图片数量
                     let count = attachments.count
                     let countText = "\(count)" as NSString
                     let fontSize: CGFloat = circleRadius * 1.0
@@ -1506,20 +1642,20 @@ class EventListDrawView: UIView {
 
                 // 绿色圆形
                 let circleRadius: CGFloat = 12
-                let circleCenterX = pinnedRect.maxX - circleRadius - 8
+                let spacing: CGFloat = 8
+                let greenCenterX = pinnedRect.maxX - circleRadius - 8
                 let circleCenterY = pinnedRect.midY
-                let circleRect = CGRect(
-                    x: circleCenterX - circleRadius,
+                let greenCircleRect = CGRect(
+                    x: greenCenterX - circleRadius,
                     y: circleCenterY - circleRadius,
                     width: circleRadius * 2,
                     height: circleRadius * 2
                 )
                 context.setFillColor(UIColor.green.cgColor)
-                context.fillEllipse(in: circleRect)
+                context.fillEllipse(in: greenCircleRect)
 
-                // 红色圆形（位于绿圈左侧）
-                let spacing: CGFloat = 8
-                let redCenterX = circleCenterX - (2 * circleRadius + spacing)
+                // 红色圆形
+                let redCenterX = greenCenterX - (2 * circleRadius + spacing)
                 let redCircleRect = CGRect(
                     x: redCenterX - circleRadius,
                     y: circleCenterY - circleRadius,
@@ -1529,9 +1665,20 @@ class EventListDrawView: UIView {
                 context.setFillColor(UIColor.red.cgColor)
                 context.fillEllipse(in: redCircleRect)
                 
-                // 如果有图片附件，在红色圆形左侧绘制蓝色圆形
+                // 橙色圆形
+                let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+                let orangeCircleRect = CGRect(
+                    x: orangeCenterX - circleRadius,
+                    y: circleCenterY - circleRadius,
+                    width: circleRadius * 2,
+                    height: circleRadius * 2
+                )
+                context.setFillColor(UIColor.orange.cgColor)
+                context.fillEllipse(in: orangeCircleRect)
+                
+                // 蓝色圆形（附件）
                 if let attachments = record.attachments, !attachments.isEmpty {
-                    let blueCenterX = redCenterX - (2 * circleRadius + spacing)
+                    let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
                     let blueCircleRect = CGRect(
                         x: blueCenterX - circleRadius,
                         y: circleCenterY - circleRadius,
@@ -1541,7 +1688,6 @@ class EventListDrawView: UIView {
                     context.setFillColor(UIColor.systemBlue.cgColor)
                     context.fillEllipse(in: blueCircleRect)
                     
-                    // 在蓝色圆圈中显示图片数量
                     let count = attachments.count
                     let countText = "\(count)" as NSString
                     let fontSize: CGFloat = circleRadius * 1.0
@@ -1572,20 +1718,20 @@ class EventListDrawView: UIView {
 
                 // 绿色圆形
                 let circleRadius: CGFloat = 12
-                let circleCenterX = pinnedRect.maxX - circleRadius - 8
+                let spacing: CGFloat = 8
+                let greenCenterX = pinnedRect.maxX - circleRadius - 8
                 let circleCenterY = pinnedRect.midY
-                let circleRect = CGRect(
-                    x: circleCenterX - circleRadius,
+                let greenCircleRect = CGRect(
+                    x: greenCenterX - circleRadius,
                     y: circleCenterY - circleRadius,
                     width: circleRadius * 2,
                     height: circleRadius * 2
                 )
                 context.setFillColor(UIColor.green.cgColor)
-                context.fillEllipse(in: circleRect)
+                context.fillEllipse(in: greenCircleRect)
 
-                // 红色圆形（位于绿圈左侧）
-                let spacing: CGFloat = 8
-                let redCenterX = circleCenterX - (2 * circleRadius + spacing)
+                // 红色圆形
+                let redCenterX = greenCenterX - (2 * circleRadius + spacing)
                 let redCircleRect = CGRect(
                     x: redCenterX - circleRadius,
                     y: circleCenterY - circleRadius,
@@ -1595,9 +1741,20 @@ class EventListDrawView: UIView {
                 context.setFillColor(UIColor.red.cgColor)
                 context.fillEllipse(in: redCircleRect)
                 
-                // 如果有图片附件，在红色圆形左侧绘制蓝色圆形
+                // 橙色圆形
+                let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+                let orangeCircleRect = CGRect(
+                    x: orangeCenterX - circleRadius,
+                    y: circleCenterY - circleRadius,
+                    width: circleRadius * 2,
+                    height: circleRadius * 2
+                )
+                context.setFillColor(UIColor.orange.cgColor)
+                context.fillEllipse(in: orangeCircleRect)
+                
+                // 蓝色圆形
                 if let attachments = record.attachments, !attachments.isEmpty {
-                    let blueCenterX = redCenterX - (2 * circleRadius + spacing)
+                    let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
                     let blueCircleRect = CGRect(
                         x: blueCenterX - circleRadius,
                         y: circleCenterY - circleRadius,
@@ -1607,7 +1764,6 @@ class EventListDrawView: UIView {
                     context.setFillColor(UIColor.systemBlue.cgColor)
                     context.fillEllipse(in: blueCircleRect)
                     
-                    // 在蓝色圆圈中显示图片数量
                     let count = attachments.count
                     let countText = "\(count)" as NSString
                     let fontSize: CGFloat = circleRadius * 1.0
