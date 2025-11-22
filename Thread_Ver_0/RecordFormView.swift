@@ -32,6 +32,8 @@ struct RecordFormView: View {
     @FocusState private var isDetailFocused: Bool
     @State private var imageAttachments: [String] = []  // 存储图片附件的时间戳ID
     @State private var previewImageItem: ImagePreviewItem? = nil  // 当前预览的图片
+    @State private var availableThreads: [Thread] = []
+    @State private var selectedThreadUUID: String? = nil
     let refreshTrigger: Int
     // 是否被用户手动调整过时间（包括调整DatePicker或点击“当前”按钮）
     @State private var userAdjustedTime: Bool = false
@@ -46,6 +48,9 @@ struct RecordFormView: View {
             // 日期时间选择器
             dateTimeSection
             
+            // Thread 选择器
+            threadPickerSection
+            
             // Detail输入框和图片预览
             detailSection
             
@@ -53,6 +58,9 @@ struct RecordFormView: View {
             confirmButton
             
             Spacer()
+        }
+        .onAppear {
+            loadThreads()
         }
         .padding()
         #if os(macOS)
@@ -105,6 +113,9 @@ struct RecordFormView: View {
                 Debugger.log("⏰ RecordFormView onChange: refreshTrigger变化，自动更新时间为当前")
             }
             Debugger.log("🔄 RecordFormView检测到refreshTrigger变化: \(newValue)")
+        }
+        .onChange(of: Config.shared.selectedFolderPath) { _ in
+            loadThreads()
         }
     }
     
@@ -221,6 +232,45 @@ struct RecordFormView: View {
                 RoundedRectangle(cornerRadius: 8)
                     .stroke(Color.gray.opacity(0.3), lineWidth: 1)
             )
+    }
+    
+    private var threadPickerSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Thread")
+                .font(.headline)
+            Menu {
+                Button("未选择任何 Thread") {
+                    selectedThreadUUID = nil
+                    Debugger.log("🧵 ThreadPicker: 清除选择")
+                }
+                if availableThreads.isEmpty {
+                    Text("暂无 Thread")
+                        .foregroundColor(.secondary)
+                } else {
+                    ForEach(availableThreads) { thread in
+                        Button(action: {
+                            selectedThreadUUID = thread.uuid
+                            Debugger.log("🧵 ThreadPicker: 选中 \(thread.uuid)")
+                        }) {
+                            HStack {
+                                Text(thread.title)
+                                if selectedThreadUUID == thread.uuid {
+                                    Spacer()
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                }
+            } label: { threadPickerLabel }
+        }
+        .padding()
+        .background(Color.gray.opacity(0.05))
+        .cornerRadius(8)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.gray.opacity(0.3), lineWidth: 1)
+        )
     }
     
     private var detailSection: some View {
@@ -523,6 +573,63 @@ struct RecordFormView: View {
         return formatter.string(from: date)
     }
     
+    private func displayedThreadTitle() -> String {
+        guard let selectedUUID = selectedThreadUUID else {
+            return "未选择任何 Thread"
+        }
+        if let thread = availableThreads.first(where: { $0.uuid == selectedUUID }) {
+            return thread.title
+        } else {
+            // 若原选择已不存在，清除选择
+            selectedThreadUUID = nil
+            return "未选择任何 Thread"
+        }
+    }
+    
+    private var threadPickerLabel: some View {
+        HStack {
+            Text(displayedThreadTitle())
+                .foregroundColor(selectedThreadUUID == nil ? .secondary : .primary)
+            Spacer()
+            Image(systemName: "chevron.down")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.gray.opacity(0.05))
+        .cornerRadius(8)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.gray.opacity(0.3), lineWidth: 1)
+        )
+    }
+    
+    private func loadThreads() {
+        guard Config.shared.selectedFolderPath != nil else {
+            availableThreads = []
+            selectedThreadUUID = nil
+            Debugger.log("🧵 ThreadPicker: 未选择文件夹，线程列表置空")
+            return
+        }
+        
+        switch ThreadStore.loadThreads() {
+        case .success(let threads):
+            availableThreads = threads
+            if let selectedUUID = selectedThreadUUID,
+               !threads.contains(where: { $0.uuid == selectedUUID }) {
+                Debugger.log("🧵 ThreadPicker: 原选择的 Thread 已不存在，自动清除")
+                selectedThreadUUID = nil
+            }
+            Debugger.log("🧵 ThreadPicker: 加载线程数量 \(threads.count)")
+        case .failure(let error):
+            availableThreads = []
+            selectedThreadUUID = nil
+            Debugger.error("🧵 ThreadPicker: 加载线程失败 - \(error.localizedDescription)")
+        }
+    }
+    
     private func handleConfirm() {
         Debugger.log("=== 开始处理Confirm按钮点击 ===")
         
@@ -557,11 +664,22 @@ struct RecordFormView: View {
         Debugger.log("记录类型: \(selectedType.rawValue)")
         Debugger.log("记录时间: \(formatDateToRecordTime(selectedDate))")
         Debugger.log("图片附件数量: \(imageAttachments.count)")
+        let selectedThreadRefs: [String]? = {
+            guard let selectedUUID = selectedThreadUUID,
+                  availableThreads.contains(where: { $0.uuid == selectedUUID }) else {
+                return nil
+            }
+            return [selectedUUID]
+        }()
+        if let threadRefs = selectedThreadRefs {
+            Debugger.log("关联 Thread UUID: \(threadRefs.joined(separator: ", "))")
+        }
         let record = Record(
             type: selectedType, 
             detail: trimmedDetail, 
             customDate: selectedDate,
-            attachments: imageAttachments.isEmpty ? nil : imageAttachments
+            attachments: imageAttachments.isEmpty ? nil : imageAttachments,
+            threadRefs: selectedThreadRefs
         )
         Debugger.success("记录创建成功，UUID: \(record.uuid)")
         Debugger.success("记录时间: \(record.time)")

@@ -30,13 +30,14 @@ struct Record: Codable {
     let detail: String
     let preceding: String?
     let attachments: [String]?  // 图片附件ID数组（时间戳格式：yyyyMMdd_HHmmss）
+    let threadRefs: [String]?   // 关联的 Thread UUID 列表，可为空
     
     enum RecordType: String, Codable {
         case cue = "cue"
         case move = "move"
     }
     
-    init(type: RecordType, detail: String, preceding: String? = nil, attachments: [String]? = nil) {
+    init(type: RecordType, detail: String, preceding: String? = nil, attachments: [String]? = nil, threadRefs: [String]? = nil) {
         self.uuid = UUID().uuidString
         
         // 格式化时间为 YYYYMMdd_HHmmss (24小时制)
@@ -49,10 +50,11 @@ struct Record: Codable {
         self.detail = detail
         self.preceding = preceding
         self.attachments = attachments
+        self.threadRefs = threadRefs
     }
     
     /// 使用自定义时间创建记录
-    init(type: RecordType, detail: String, customDate: Date, preceding: String? = nil, attachments: [String]? = nil) {
+    init(type: RecordType, detail: String, customDate: Date, preceding: String? = nil, attachments: [String]? = nil, threadRefs: [String]? = nil) {
         self.uuid = UUID().uuidString
         
         // 格式化自定义时间为 YYYYMMdd_HHmmss (24小时制)
@@ -65,6 +67,7 @@ struct Record: Codable {
         self.detail = detail
         self.preceding = preceding
         self.attachments = attachments
+        self.threadRefs = threadRefs
     }
     
     /// 转换为JSON字符串，末尾添加;分隔符
