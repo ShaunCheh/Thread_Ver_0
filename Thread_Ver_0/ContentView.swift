@@ -9,7 +9,7 @@ import SwiftUI
 
 struct ContentView: View {
     // 选中的Tab及记录页刷新计数
-    private enum MainTab: Hashable { case record, list, viewer, thread, files }
+    private enum MainTab: Hashable { case record, list, checkin, viewer, thread, files }
     @State private var selectedTab: MainTab = .record
     @State private var recordRefreshTick: Int = 0
 
@@ -26,6 +26,12 @@ struct ContentView: View {
                     Label("列表", systemImage: "list.bullet")
                 }
                 .tag(MainTab.list)
+            
+            CheckInBoardView()
+                .tabItem {
+                    Label("打卡", systemImage: "checkmark.circle")
+                }
+                .tag(MainTab.checkin)
             
             FileViewerView()
                 .tabItem {
