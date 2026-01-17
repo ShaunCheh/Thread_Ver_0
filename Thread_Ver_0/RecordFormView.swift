@@ -23,7 +23,8 @@ struct RecordFormView: View {
     // 移除 @ObservedObject 以避免不必要的视图重绘
     // 直接在需要时读取 Config.shared
     
-    @State private var selectedType: Record.RecordType = .cue
+    /// nil 表示“未选择类型”，未选择时不允许提交
+    @State private var selectedType: Record.RecordType? = nil
     @State private var detailText: String = ""
     @State private var selectedDate: Date = Date()  // 选中的日期时间
     @State private var showingAlert = false
@@ -127,38 +128,6 @@ struct RecordFormView: View {
             Text("记录表单")
                 .font(.title)
                 .fontWeight(.bold)
-            
-            // Type选择器 (cue/move)
-            HStack(spacing: 0) {
-                Button(action: {
-                    selectedType = .cue
-                }) {
-                    Text("cue")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding()
-                        .background(selectedType == .cue ? Color.accentColor : Color.gray.opacity(0.2))
-                        .foregroundColor(selectedType == .cue ? .white : .primary)
-                }
-                .buttonStyle(.plain)
-                
-                Button(action: {
-                    selectedType = .move
-                }) {
-                    Text("move")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding()
-                        .background(selectedType == .move ? Color.accentColor : Color.gray.opacity(0.2))
-                        .foregroundColor(selectedType == .move ? .white : .primary)
-                }
-                .buttonStyle(.plain)
-            }
-            .cornerRadius(8)
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(Color.gray.opacity(0.3), lineWidth: 1)
-            )
         }
     }
     
@@ -235,7 +204,7 @@ struct RecordFormView: View {
     }
     
     private var threadPickerSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("Thread")
                 .font(.headline)
             Menu {
@@ -263,6 +232,39 @@ struct RecordFormView: View {
                     }
                 }
             } label: { threadPickerLabel }
+            
+            Text("类型")
+                .font(.headline)
+            Menu {
+                Button("未选择类型") {
+                    selectedType = nil
+                    Debugger.log("🏷️ TypePicker: 清除选择")
+                }
+                Button {
+                    selectedType = .cue
+                    Debugger.log("🏷️ TypePicker: 选中 cue")
+                } label: {
+                    HStack {
+                        Text("cue")
+                        if selectedType == .cue {
+                            Spacer()
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+                Button {
+                    selectedType = .move
+                    Debugger.log("🏷️ TypePicker: 选中 move")
+                } label: {
+                    HStack {
+                        Text("move")
+                        if selectedType == .move {
+                            Spacer()
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            } label: { typePickerLabel }
         }
         .padding()
         .background(Color.gray.opacity(0.05))
@@ -385,11 +387,12 @@ struct RecordFormView: View {
                     .font(.headline)
                     .padding()
                     .frame(maxWidth: .infinity)
-                    .background(Color.accentColor)
+                    .background(selectedType == nil ? Color.gray.opacity(0.5) : Color.accentColor)
                     .foregroundColor(.white)
                     .cornerRadius(10)
         }
         .buttonStyle(.plain)
+        .disabled(selectedType == nil)
     }
     
     // MARK: - Helper Functions
@@ -606,6 +609,33 @@ struct RecordFormView: View {
         )
     }
     
+    private func displayedTypeTitle() -> String {
+        guard let selected = selectedType else {
+            return "未选择类型"
+        }
+        return selected.rawValue
+    }
+    
+    private var typePickerLabel: some View {
+        HStack {
+            Text(displayedTypeTitle())
+                .foregroundColor(selectedType == nil ? .secondary : .primary)
+            Spacer()
+            Image(systemName: "chevron.down")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.gray.opacity(0.05))
+        .cornerRadius(8)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.gray.opacity(0.3), lineWidth: 1)
+        )
+    }
+    
     private func loadThreads() {
         guard Config.shared.selectedFolderPath != nil else {
             availableThreads = []
@@ -659,9 +689,19 @@ struct RecordFormView: View {
         }
         Debugger.success("detail验证通过")
         
+        // 检查是否选择了记录类型
+        // 注意：这里不要用同名变量遮蔽 @State selectedType，否则后续清空表单时会出现 “selectedType is a 'let' constant”
+        guard let selectedTypeValue = selectedType else {
+            Debugger.error("未选择记录类型")
+            alertTitle = "输入错误"
+            alertMessage = "请选择记录类型（cue / move）"
+            showingAlert = true
+            return
+        }
+        
         // 创建记录（使用自定义时间）
         Debugger.log("创建记录...")
-        Debugger.log("记录类型: \(selectedType.rawValue)")
+        Debugger.log("记录类型: \(selectedTypeValue.rawValue)")
         Debugger.log("记录时间: \(formatDateToRecordTime(selectedDate))")
         Debugger.log("图片附件数量: \(imageAttachments.count)")
         let selectedThreadRefs: [String]? = {
@@ -675,7 +715,7 @@ struct RecordFormView: View {
             Debugger.log("关联 Thread UUID: \(threadRefs.joined(separator: ", "))")
         }
         let record = Record(
-            type: selectedType, 
+            type: selectedTypeValue,
             detail: trimmedDetail, 
             customDate: selectedDate,
             attachments: imageAttachments.isEmpty ? nil : imageAttachments,
@@ -703,7 +743,7 @@ struct RecordFormView: View {
                     alertMessage = "记录已成功追加到文件夹\n路径: \(folderPath)\n文件: defaultStore1.txt"
                     showingAlert = true
                     detailText = ""
-                    selectedType = .cue
+                    selectedType = nil
                     return
                 }
 
@@ -741,7 +781,7 @@ struct RecordFormView: View {
             // 清空表单
             Debugger.log("清空表单")
             detailText = ""
-            selectedType = .cue
+            selectedType = nil
             imageAttachments = []  // 清空图片附件列表
             // 重置为当前时间（程序性变更），并重置手动标记，便于下次切换可自动刷新
             isProgrammaticDateChange = true
