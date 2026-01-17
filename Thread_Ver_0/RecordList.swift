@@ -12,16 +12,55 @@ struct RecordList: View {
     @ObservedObject var config = Config.shared
     
     @State private var records: [Record] = []
+    @State private var threads: [Thread] = []
+    /// nil 表示“全部”
+    @State private var selectedThreadUUID: String? = nil
+    /// nil 表示“全部”
+    @State private var selectedRecordType: Record.RecordType? = nil
     @State private var isLoading = false
     @State private var errorMessage: String?
+    
+    private var filteredRecords: [Record] {
+        records.filter { record in
+            let threadOK: Bool = {
+                guard let selected = selectedThreadUUID else { return true }
+                return (record.threadRefs ?? []).contains(selected)
+            }()
+            
+            let typeOK: Bool = {
+                guard let selected = selectedRecordType else { return true }
+                return record.type == selected
+            }()
+            
+            return threadOK && typeOK
+        }
+    }
     
     var body: some View {
         VStack(spacing: 12) {
             // 标题和刷新按钮
             HStack {
-                Text("记录列表")
-                    .font(.title)
-                    .fontWeight(.bold)
+                Picker("Thread", selection: $selectedThreadUUID) {
+                    Text("全部").tag(String?.none)
+                    ForEach(threads) { thread in
+                        Text(thread.title).tag(String?.some(thread.uuid))
+                    }
+                }
+                #if os(iOS)
+                .pickerStyle(.menu)
+                #else
+                .pickerStyle(.menu)
+                #endif
+                .font(.title)
+                .fontWeight(.bold)
+                
+                Picker("类型", selection: $selectedRecordType) {
+                    Text("全部").tag(Record.RecordType?.none)
+                    Text("cue").tag(Record.RecordType?.some(.cue))
+                    Text("move").tag(Record.RecordType?.some(.move))
+                }
+                .pickerStyle(.menu)
+                .font(.subheadline)
                 
                 Spacer()
                 
@@ -82,9 +121,9 @@ struct RecordList: View {
                     let availableHeight = geometry.size.height// - safeArea.top - safeArea.bottom
                     // 显示EventList
                     #if os(iOS)
-                    EventList(records: records, height: availableHeight,scrollMultiplier: 1.0)  // iOS: 触摸手势，1:1 响应
+                    EventList(records: filteredRecords, height: availableHeight,scrollMultiplier: 1.0)  // iOS: 触摸手势，1:1 响应
                     #elseif os(macOS)
-                    EventList(records: records, scrollMultiplier: 10.0) // macOS: 触摸板/滚轮，10倍放大
+                    EventList(records: filteredRecords, scrollMultiplier: 10.0) // macOS: 触摸板/滚轮，10倍放大
                     #endif
                         // .onAppear {
                         //     Debugger.log("📐 屏幕尺寸信息:")
@@ -108,9 +147,31 @@ struct RecordList: View {
             
             if let folderPath = config.selectedFolderPath {
                 Debugger.log("📋 检测到已选择文件夹: \(folderPath)")
+                loadThreads()
                 loadRecords()
             } else {
                 Debugger.log("📋 未选择文件夹，不加载记录")
+            }
+        }
+    }
+    
+    private func loadThreads() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = ThreadStore.loadThreads()
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let loadedThreads):
+                    self.threads = loadedThreads
+                    // 若当前选择的 thread 已不存在，则回退到“全部”
+                    if let selected = self.selectedThreadUUID,
+                       !loadedThreads.contains(where: { $0.uuid == selected }) {
+                        self.selectedThreadUUID = nil
+                    }
+                case .failure(let error):
+                    Debugger.error("🧵 RecordList: 加载 Thread 失败: \(error.localizedDescription)")
+                    self.threads = []
+                    self.selectedThreadUUID = nil
+                }
             }
         }
     }
@@ -223,6 +284,18 @@ struct RecordList: View {
         
         DispatchQueue.global(qos: .userInitiated).async {
             do {
+                // 尝试刷新 threads（不影响 records 加载）
+                let threadResult = ThreadStore.loadThreads()
+                DispatchQueue.main.async {
+                    if case .success(let loadedThreads) = threadResult {
+                        self.threads = loadedThreads
+                        if let selected = self.selectedThreadUUID,
+                           !loadedThreads.contains(where: { $0.uuid == selected }) {
+                            self.selectedThreadUUID = nil
+                        }
+                    }
+                }
+                
                 // 获取文件夹 URL
                 guard let folderURL = Config.shared.getAccessibleFolderURL() else {
                     Debugger.error("📋 无法获取文件夹URL")

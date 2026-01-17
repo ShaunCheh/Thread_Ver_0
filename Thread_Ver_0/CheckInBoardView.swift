@@ -71,6 +71,7 @@ struct CheckInBoardView: View {
         GridItem(.flexible(), spacing: 12),
         GridItem(.flexible(), spacing: 12)
     ]
+    @State private var todayCountsByThread: [String: Int] = [:]
     
     // 新模板弹窗
     @State private var showingAddSheet = false
@@ -129,11 +130,22 @@ struct CheckInBoardView: View {
                         ForEach(templates) { tpl in
                             Button(action: { createRecord(from: tpl) }) {
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text(tpl.name)
-                                        .font(.headline)
-                                        .foregroundColor(.primary)
-                                        .lineLimit(2)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    HStack(spacing: 8) {
+                                        Text(tpl.name)
+                                            .font(.headline)
+                                            .foregroundColor(.primary)
+                                            .lineLimit(2)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                        let count = todayCountsByThread[tpl.thread] ?? 0
+                                        Text("\(count)")
+                                            .font(.caption2).bold()
+                                            .foregroundColor(.white)
+                                            .frame(width: 22, height: 22)
+                                            .background(
+                                                Circle().fill(Color.orange)
+                                            )
+                                            .accessibilityLabel("今日打卡 \(count) 次")
+                                    }
                                     Text(threadTitle(for: tpl.thread))
                                         .font(.caption)
                                         .foregroundColor(.secondary)
@@ -160,6 +172,7 @@ struct CheckInBoardView: View {
         .padding()
         .onAppear {
             reloadData()
+            refreshTodayCounts()
         }
         .sheet(isPresented: $showingAddSheet) {
             NavigationView {
@@ -190,6 +203,9 @@ struct CheckInBoardView: View {
                     }
                 }
             }
+        }
+        .onChange(of: selectedTemplateID) { _ in
+            refreshTodayCounts()
         }
     }
     
@@ -241,9 +257,53 @@ struct CheckInBoardView: View {
         switch result {
         case .success:
             Debugger.success("⏱️ CheckIn: 已写入 defaultStore1.txt")
+            refreshTodayCounts()
         case .failure(let error):
             Debugger.error("⏱️ CheckIn: 写入失败 \(error.localizedDescription)")
         }
+    }
+    
+    /// 统计今日各 thread 的打卡次数（按 time 的 yyyyMMdd 前缀，类型为 move）
+    private func refreshTodayCounts() {
+        guard let folderURL = Config.shared.getAccessibleFolderURL() else {
+            todayCountsByThread = [:]
+            return
+        }
+        let didStart = folderURL.startAccessingSecurityScopedResource()
+        defer { if didStart { folderURL.stopAccessingSecurityScopedResource() } }
+        let fileURL = folderURL.appendingPathComponent("defaultStore1.txt")
+        do {
+            let content = try String(contentsOf: fileURL, encoding: .utf8)
+            guard let data = content.data(using: .utf8), !content.isEmpty else {
+                todayCountsByThread = [:]
+                return
+            }
+            let records = try JSONDecoder().decode([Record].self, from: data)
+            let todayPrefix = todayYMD()
+            var counts: [String: Int] = [:]
+            for r in records where r.type == .move && r.time.hasPrefix(todayPrefix) {
+                if let refs = r.threadRefs {
+                    for ref in refs {
+                        counts[ref, default: 0] += 1
+                    }
+                }
+            }
+            todayCountsByThread = counts
+        } catch {
+            Debugger.log("⏱️ 今日打卡计数读取失败: \(error.localizedDescription)")
+            todayCountsByThread = [:]
+        }
+    }
+    
+    private func todayYMD() -> String {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyyMMdd"
+        return fmt.string(from: Date())
+    }
+    
+    private var totalTodayCount: Int {
+        todayCountsByThread.values.reduce(0, +)
     }
 }
 
