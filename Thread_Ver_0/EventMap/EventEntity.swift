@@ -18,7 +18,8 @@ import AppKit
 /// 由 EventList 调用进行批量绘制
 class EventEntity {
     /// 基础文本高度
-    static let baseItemHeight: CGFloat = 60
+    // 需要在 detail 下方增加一行 type 标签（cue/move），因此适当提高行高避免重叠
+    static let baseItemHeight: CGFloat = 78
     
     /// 项目间距
     static let itemSpacing: CGFloat = 8
@@ -81,9 +82,19 @@ class EventEntity {
             .paragraphStyle: paragraphStyle
         ]
         
+        // 预留底部区域绘制 type 标签
+        let tagHeight: CGFloat = 20
+        let tagGap: CGFloat = 8
+        let contentRect = CGRect(
+            x: baseTextRect.minX,
+            y: baseTextRect.minY,
+            width: baseTextRect.width,
+            height: max(0, baseTextRect.height - tagHeight - tagGap)
+        )
+        
         if let dateHeader, !dateHeader.isEmpty {
             let headerHeight: CGFloat = 14
-            let headerRect = CGRect(x: baseTextRect.minX, y: baseTextRect.minY, width: baseTextRect.width, height: headerHeight)
+            let headerRect = CGRect(x: contentRect.minX, y: contentRect.minY, width: contentRect.width, height: headerHeight)
             let headerAttributes: [NSAttributedString.Key: Any] = [
                 .font: UIFont.systemFont(ofSize: 12, weight: .semibold),
                 .foregroundColor: UIColor.secondaryLabel,
@@ -92,15 +103,45 @@ class EventEntity {
             (dateHeader as NSString).draw(in: headerRect, withAttributes: headerAttributes)
             
             let detailRect = CGRect(
-                x: baseTextRect.minX,
-                y: baseTextRect.minY + headerHeight + 6,
-                width: baseTextRect.width,
-                height: max(0, baseTextRect.height - headerHeight - 6)
+                x: contentRect.minX,
+                y: contentRect.minY + headerHeight + 6,
+                width: contentRect.width,
+                height: max(0, contentRect.height - headerHeight - 6)
             )
             (record.detail as NSString).draw(in: detailRect, withAttributes: detailAttributes)
         } else {
-            (record.detail as NSString).draw(in: baseTextRect, withAttributes: detailAttributes)
+            (record.detail as NSString).draw(in: contentRect, withAttributes: detailAttributes)
         }
+        
+        // 4. 绘制 type 标签（cue/move）— 位于 detail 下方
+        let tagText = record.type.rawValue as NSString
+        let tagFont = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        let tagPaddingX: CGFloat = 10
+        let tagTextSize = tagText.size(withAttributes: [.font: tagFont])
+        let tagWidth = min(baseTextRect.width, tagTextSize.width + tagPaddingX * 2)
+        let tagRect = CGRect(
+            x: baseTextRect.minX,
+            y: baseTextRect.maxY - tagHeight,
+            width: tagWidth,
+            height: tagHeight
+        )
+        
+        let tagBgColor: UIColor = (record.type == .cue)
+            ? UIColor.systemOrange.withAlphaComponent(0.9)
+            : UIColor.systemGreen.withAlphaComponent(0.9)
+        let tagPath = UIBezierPath(roundedRect: tagRect, cornerRadius: tagHeight / 2)
+        context.setFillColor(tagBgColor.cgColor)
+        tagPath.fill()
+        
+        let tagAttributes: [NSAttributedString.Key: Any] = [
+            .font: tagFont,
+            .foregroundColor: UIColor.white,
+            .paragraphStyle: paragraphStyle
+        ]
+        // 垂直居中绘制，避免字形下半部被裁剪
+        let textX = tagRect.minX + tagPaddingX
+        let textY = tagRect.midY - tagTextSize.height / 2
+        tagText.draw(at: CGPoint(x: textX, y: textY), withAttributes: tagAttributes)
     }
     #endif
     
@@ -129,9 +170,19 @@ class EventEntity {
             .paragraphStyle: paragraphStyle
         ]
         
+        // 预留底部区域绘制 type 标签
+        let tagHeight: CGFloat = 20
+        let tagGap: CGFloat = 8
+        let contentRect = CGRect(
+            x: baseTextRect.minX,
+            y: baseTextRect.minY,
+            width: baseTextRect.width,
+            height: max(0, baseTextRect.height - tagHeight - tagGap)
+        )
+        
         if let dateHeader, !dateHeader.isEmpty {
             let headerHeight: CGFloat = 14
-            let headerRect = CGRect(x: baseTextRect.minX, y: baseTextRect.minY, width: baseTextRect.width, height: headerHeight)
+            let headerRect = CGRect(x: contentRect.minX, y: contentRect.minY, width: contentRect.width, height: headerHeight)
             let headerAttributes: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
                 .foregroundColor: NSColor.secondaryLabelColor,
@@ -140,15 +191,45 @@ class EventEntity {
             (dateHeader as NSString).draw(in: headerRect, withAttributes: headerAttributes)
             
             let detailRect = CGRect(
-                x: baseTextRect.minX,
-                y: baseTextRect.minY + headerHeight + 6,
-                width: baseTextRect.width,
-                height: max(0, baseTextRect.height - headerHeight - 6)
+                x: contentRect.minX,
+                y: contentRect.minY + headerHeight + 6,
+                width: contentRect.width,
+                height: max(0, contentRect.height - headerHeight - 6)
             )
             (record.detail as NSString).draw(in: detailRect, withAttributes: detailAttributes)
         } else {
-            (record.detail as NSString).draw(in: baseTextRect, withAttributes: detailAttributes)
+            (record.detail as NSString).draw(in: contentRect, withAttributes: detailAttributes)
         }
+        
+        // 4. 绘制 type 标签（cue/move）
+        let tagText = record.type.rawValue as NSString
+        let tagFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        let tagPaddingX: CGFloat = 10
+        let tagTextSize = tagText.size(withAttributes: [.font: tagFont])
+        let tagWidth = min(baseTextRect.width, tagTextSize.width + tagPaddingX * 2)
+        let tagRect = CGRect(
+            x: baseTextRect.minX,
+            y: baseTextRect.maxY - tagHeight,
+            width: tagWidth,
+            height: tagHeight
+        )
+        
+        let tagBgColor: NSColor = (record.type == .cue)
+            ? NSColor.systemOrange.withAlphaComponent(0.9)
+            : NSColor.systemGreen.withAlphaComponent(0.9)
+        let tagPath = NSBezierPath(roundedRect: tagRect, xRadius: tagHeight / 2, yRadius: tagHeight / 2)
+        tagBgColor.setFill()
+        tagPath.fill()
+        
+        let tagAttributes: [NSAttributedString.Key: Any] = [
+            .font: tagFont,
+            .foregroundColor: NSColor.white,
+            .paragraphStyle: paragraphStyle
+        ]
+        // 垂直居中绘制，避免字形下半部被裁剪
+        let textX = tagRect.minX + tagPaddingX
+        let textY = tagRect.midY - tagTextSize.height / 2
+        tagText.draw(at: CGPoint(x: textX, y: textY), withAttributes: tagAttributes)
     }
     #endif
 }
