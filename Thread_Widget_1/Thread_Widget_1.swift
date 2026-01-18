@@ -8,148 +8,75 @@
 import WidgetKit
 import SwiftUI
 
-// MARK: - iOS 17+ (AppIntents)
-
 @available(iOSApplicationExtension 17.0, *)
-struct IntentsProvider: AppIntentTimelineProvider {
-    func placeholder(in context: Context) -> IntentsEntry {
-        IntentsEntry(date: Date(), configuration: ConfigurationAppIntent())
-    }
-
-    func snapshot(for configuration: ConfigurationAppIntent, in context: Context) async -> IntentsEntry {
-        IntentsEntry(date: Date(), configuration: configuration)
+struct ThreadWidgetProvider: AppIntentTimelineProvider {
+    func placeholder(in context: Context) -> ThreadWidgetEntry {
+        ThreadWidgetEntry(date: Date(), configuration: ThreadWidgetConfigurationIntent())
     }
     
-    func timeline(for configuration: ConfigurationAppIntent, in context: Context) async -> Timeline<IntentsEntry> {
-        var entries: [IntentsEntry] = []
-        let currentDate = Date()
-        for hourOffset in 0 ..< 5 {
-            let entryDate = Calendar.current.date(byAdding: .hour, value: hourOffset, to: currentDate)!
-            entries.append(IntentsEntry(date: entryDate, configuration: configuration))
-        }
+    func snapshot(for configuration: ThreadWidgetConfigurationIntent, in context: Context) async -> ThreadWidgetEntry {
+        ThreadWidgetEntry(date: Date(), configuration: configuration)
+    }
+    
+    func timeline(for configuration: ThreadWidgetConfigurationIntent, in context: Context) async -> Timeline<ThreadWidgetEntry> {
+        // 简单策略：每 30 分钟刷新一次，保证标题更新也能较快反映
+        let now = Date()
+        let next = Calendar.current.date(byAdding: .minute, value: 30, to: now) ?? now.addingTimeInterval(30 * 60)
+        let entries = [
+            ThreadWidgetEntry(date: now, configuration: configuration),
+            ThreadWidgetEntry(date: next, configuration: configuration)
+        ]
         return Timeline(entries: entries, policy: .atEnd)
     }
 }
 
 @available(iOSApplicationExtension 17.0, *)
-struct IntentsEntry: TimelineEntry {
+struct ThreadWidgetEntry: TimelineEntry {
     let date: Date
-    let configuration: ConfigurationAppIntent
+    let configuration: ThreadWidgetConfigurationIntent
 }
 
 @available(iOSApplicationExtension 17.0, *)
-struct Thread_Widget_1IntentsEntryView: View {
-    var entry: IntentsEntry
-
-    var body: some View {
-        Text("Time:")
-        Text(entry.date, style: .time)
-
-        Text("Favorite Emoji:")
-        Text(entry.configuration.favoriteEmoji)
-    }
-}
-
-@available(iOSApplicationExtension 17.0, *)
-struct Thread_Widget_1_Intents: Widget {
-    let kind: String = "Thread_Widget_1"
-
-    var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: kind, intent: ConfigurationAppIntent.self, provider: IntentsProvider()) { entry in
-            Thread_Widget_1IntentsEntryView(entry: entry)
-                .containerBackground(.fill.tertiary, for: .widget)
-        }
-    }
-}
-
-@available(iOSApplicationExtension 17.0, *)
-extension ConfigurationAppIntent {
-    fileprivate static var smiley: ConfigurationAppIntent {
-        let intent = ConfigurationAppIntent()
-        intent.favoriteEmoji = "😀"
-        return intent
-    }
+struct ThreadWidgetEntryView: View {
+    let entry: ThreadWidgetEntry
     
-    fileprivate static var starEyes: ConfigurationAppIntent {
-        let intent = ConfigurationAppIntent()
-        intent.favoriteEmoji = "🤩"
-        return intent
-    }
-}
-
-// MARK: - iOS 15 (no AppIntents)
-
-struct LegacyEntry: TimelineEntry {
-    let date: Date
-}
-
-struct LegacyProvider: TimelineProvider {
-    func placeholder(in context: Context) -> LegacyEntry {
-        LegacyEntry(date: Date())
-    }
-
-    func getSnapshot(in context: Context, completion: @escaping (LegacyEntry) -> Void) {
-        completion(LegacyEntry(date: Date()))
-    }
-
-    func getTimeline(in context: Context, completion: @escaping (Timeline<LegacyEntry>) -> Void) {
-        var entries: [LegacyEntry] = []
-        let currentDate = Date()
-        for hourOffset in 0 ..< 5 {
-            let entryDate = Calendar.current.date(byAdding: .hour, value: hourOffset, to: currentDate)!
-            entries.append(LegacyEntry(date: entryDate))
-        }
-        completion(Timeline(entries: entries, policy: .atEnd))
-    }
-}
-
-struct LegacyEntryView: View {
-    let entry: LegacyEntry
-
     var body: some View {
-        Text("Time:")
-        Text(entry.date, style: .time)
-        Text("Favorite Emoji:")
-        Text("😃")
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Thread")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            
+            Text(entry.configuration.thread?.title ?? "未选择 Thread")
+                .font(.headline)
+                .lineLimit(2)
+            
+            Spacer()
+        }
+        .containerBackground(.fill.tertiary, for: .widget)
     }
 }
 
-struct Thread_Widget_1_Legacy: Widget {
+@available(iOSApplicationExtension 17.0, *)
+struct Thread_Widget_1_Configurable: Widget {
     let kind: String = "Thread_Widget_1"
-
+    
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: kind, provider: LegacyProvider()) { entry in
-            LegacyEntryView(entry: entry)
-                .widgetContainerBackgroundCompat()
+        AppIntentConfiguration(
+            kind: kind,
+            intent: ThreadWidgetConfigurationIntent.self,
+            provider: ThreadWidgetProvider()
+        ) { entry in
+            ThreadWidgetEntryView(entry: entry)
         }
-    }
-}
-
-// MARK: - Compat
-
-private extension View {
-    /// 兼容 iOS 15/16：`containerBackground(_:for:)` 是 iOS 17+ 才有
-    @ViewBuilder
-    func widgetContainerBackgroundCompat() -> some View {
-        if #available(iOSApplicationExtension 17.0, *) {
-            self.containerBackground(.fill.tertiary, for: .widget)
-        } else {
-            self
-        }
+        .configurationDisplayName("Thread")
+        .description("选择一个 Thread，并在 widget 中显示它的名字。")
+        .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
 
 @available(iOSApplicationExtension 17.0, *)
 #Preview(as: .systemSmall) {
-    Thread_Widget_1_Legacy()
+    Thread_Widget_1_Configurable()
 } timeline: {
-    LegacyEntry(date: .now)
-}
-
-@available(iOSApplicationExtension 17.0, *)
-#Preview(as: .systemSmall) {
-    Thread_Widget_1_Intents()
-} timeline: {
-    IntentsEntry(date: .now, configuration: .smiley)
-    IntentsEntry(date: .now, configuration: .starEyes)
+    ThreadWidgetEntry(date: .now, configuration: ThreadWidgetConfigurationIntent())
 }

@@ -67,6 +67,24 @@ enum ThreadStore {
     }()
     private static let decoder = JSONDecoder()
     
+    // MARK: - App Group sync (for Widget)
+    private static let appGroupSuiteName = "group.shauncheh.Thread-Ver-0"
+    private static let appGroupThreadsKey = "sharedThreadsJSON"
+    
+    private static func syncThreadsToAppGroup(_ threads: [Thread]) {
+        guard let defaults = UserDefaults(suiteName: appGroupSuiteName) else {
+            Debugger.error("🧵 ThreadStore: 无法获取 AppGroup UserDefaults: \(appGroupSuiteName)")
+            return
+        }
+        do {
+            let data = try encoder.encode(threads)
+            defaults.set(data, forKey: appGroupThreadsKey)
+            Debugger.log("🧵 ThreadStore: 已同步 threads 到 AppGroup（\(threads.count) 条）")
+        } catch {
+            Debugger.error("🧵 ThreadStore: 同步 threads 到 AppGroup 失败: \(error.localizedDescription)")
+        }
+    }
+    
     /// 读取所有 Thread
     static func loadThreads() -> Result<[Thread], ThreadStoreError> {
         guard Config.shared.selectedFolderPath != nil else {
@@ -90,16 +108,19 @@ enum ThreadStore {
         
         guard fileManager.fileExists(atPath: fileURL.path) else {
             Debugger.log("🧵 ThreadStore: 文件不存在，返回空数组")
+            syncThreadsToAppGroup([])
             return .success([])
         }
         
         do {
             let data = try Data(contentsOf: fileURL)
             if data.isEmpty {
+                syncThreadsToAppGroup([])
                 return .success([])
             }
             let threads = try decoder.decode([Thread].self, from: data)
             Debugger.success("🧵 ThreadStore: 成功读取 \(threads.count) 条线程")
+            syncThreadsToAppGroup(threads)
             return .success(threads)
         } catch let error as DecodingError {
             Debugger.error("🧵 ThreadStore: 解码失败 \(error)")
@@ -153,6 +174,7 @@ enum ThreadStore {
             let data = try encoder.encode(threads)
             try data.write(to: fileURL, options: .atomic)
             Debugger.success("🧵 ThreadStore: 已写入 Threads.json，当前共 \(threads.count) 条")
+            syncThreadsToAppGroup(threads)
             return .success(())
         } catch let error as EncodingError {
             Debugger.error("🧵 ThreadStore: 编码失败 \(error)")
