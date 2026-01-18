@@ -39,16 +39,26 @@ class EventEntity {
     ///   - rect: 绘制区域
     ///   - context: 图形上下文
     static func draw(record: Record, in rect: CGRect, context: CGContext) {
+        draw(record: record, in: rect, context: context, dateHeader: nil)
+    }
+    
+    /// 在指定区域绘制 Record（可选绘制日期 Header）
+    /// - Parameters:
+    ///   - record: 要绘制的记录
+    ///   - rect: 绘制区域
+    ///   - context: 图形上下文
+    ///   - dateHeader: 若不为 nil，则在卡片顶部绘制一行日期文本（用于“按日期分组”的视觉分割）
+    static func draw(record: Record, in rect: CGRect, context: CGContext, dateHeader: String?) {
         #if os(iOS)
-        drawIOS(record: record, in: rect, context: context)
+        drawIOS(record: record, in: rect, context: context, dateHeader: dateHeader)
         #elseif os(macOS)
-        drawMacOS(record: record, in: rect, context: context)
+        drawMacOS(record: record, in: rect, context: context, dateHeader: dateHeader)
         #endif
     }
     
     #if os(iOS)
     /// iOS 平台绘制实现
-    private static func drawIOS(record: Record, in rect: CGRect, context: CGContext) {
+    private static func drawIOS(record: Record, in rect: CGRect, context: CGContext, dateHeader: String?) {
         // 1. 绘制圆角矩形背景
         let backgroundPath = UIBezierPath(roundedRect: rect, cornerRadius: 8)
         context.setFillColor(UIColor.systemGray6.cgColor)
@@ -60,24 +70,43 @@ class EventEntity {
         backgroundPath.stroke()
         
         // 3. 绘制文本
-        let textRect = rect.insetBy(dx: 12, dy: 12)
+        let baseTextRect = rect.insetBy(dx: 12, dy: 10)
         let paragraphStyle = NSMutableParagraphStyle()
         paragraphStyle.lineBreakMode = .byTruncatingTail
         paragraphStyle.alignment = .left
         
-        let attributes: [NSAttributedString.Key: Any] = [
+        let detailAttributes: [NSAttributedString.Key: Any] = [
             .font: UIFont.systemFont(ofSize: 16, weight: .medium),
             .foregroundColor: UIColor.label,
             .paragraphStyle: paragraphStyle
         ]
         
-        (record.detail as NSString).draw(in: textRect, withAttributes: attributes)
+        if let dateHeader, !dateHeader.isEmpty {
+            let headerHeight: CGFloat = 14
+            let headerRect = CGRect(x: baseTextRect.minX, y: baseTextRect.minY, width: baseTextRect.width, height: headerHeight)
+            let headerAttributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 12, weight: .semibold),
+                .foregroundColor: UIColor.secondaryLabel,
+                .paragraphStyle: paragraphStyle
+            ]
+            (dateHeader as NSString).draw(in: headerRect, withAttributes: headerAttributes)
+            
+            let detailRect = CGRect(
+                x: baseTextRect.minX,
+                y: baseTextRect.minY + headerHeight + 6,
+                width: baseTextRect.width,
+                height: max(0, baseTextRect.height - headerHeight - 6)
+            )
+            (record.detail as NSString).draw(in: detailRect, withAttributes: detailAttributes)
+        } else {
+            (record.detail as NSString).draw(in: baseTextRect, withAttributes: detailAttributes)
+        }
     }
     #endif
     
     #if os(macOS)
     /// macOS 平台绘制实现
-    private static func drawMacOS(record: Record, in rect: CGRect, context: CGContext) {
+    private static func drawMacOS(record: Record, in rect: CGRect, context: CGContext, dateHeader: String?) {
         // 1. 绘制圆角矩形背景
         let backgroundPath = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
         NSColor.systemGray.withAlphaComponent(0.1).setFill()
@@ -89,18 +118,37 @@ class EventEntity {
         backgroundPath.stroke()
         
         // 3. 绘制文本
-        let textRect = rect.insetBy(dx: 12, dy: 12)
+        let baseTextRect = rect.insetBy(dx: 12, dy: 10)
         let paragraphStyle = NSMutableParagraphStyle()
         paragraphStyle.lineBreakMode = .byTruncatingTail
         paragraphStyle.alignment = .left
         
-        let attributes: [NSAttributedString.Key: Any] = [
+        let detailAttributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 16, weight: .medium),
             .foregroundColor: NSColor.labelColor,
             .paragraphStyle: paragraphStyle
         ]
         
-        (record.detail as NSString).draw(in: textRect, withAttributes: attributes)
+        if let dateHeader, !dateHeader.isEmpty {
+            let headerHeight: CGFloat = 14
+            let headerRect = CGRect(x: baseTextRect.minX, y: baseTextRect.minY, width: baseTextRect.width, height: headerHeight)
+            let headerAttributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+                .foregroundColor: NSColor.secondaryLabelColor,
+                .paragraphStyle: paragraphStyle
+            ]
+            (dateHeader as NSString).draw(in: headerRect, withAttributes: headerAttributes)
+            
+            let detailRect = CGRect(
+                x: baseTextRect.minX,
+                y: baseTextRect.minY + headerHeight + 6,
+                width: baseTextRect.width,
+                height: max(0, baseTextRect.height - headerHeight - 6)
+            )
+            (record.detail as NSString).draw(in: detailRect, withAttributes: detailAttributes)
+        } else {
+            (record.detail as NSString).draw(in: baseTextRect, withAttributes: detailAttributes)
+        }
     }
     #endif
 }

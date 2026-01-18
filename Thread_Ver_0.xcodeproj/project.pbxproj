@@ -6,6 +6,12 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		CAA33FF22F1C8AF6000E84EA /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = CAA33FF12F1C8AF6000E84EA /* WidgetKit.framework */; };
+		CAA33FF42F1C8AF6000E84EA /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = CAA33FF32F1C8AF6000E84EA /* SwiftUI.framework */; };
+		CAA340012F1C8AF7000E84EA /* Thread_Widget_1Extension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = CAA33FEF2F1C8AF6000E84EA /* Thread_Widget_1Extension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		284ACC392E93BB6B00E5D89A /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -21,13 +27,47 @@
 			remoteGlobalIDString = 284ACC292E93BB6A00E5D89A;
 			remoteInfo = Thread_Ver_0;
 		};
+		CAA33FFF2F1C8AF7000E84EA /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 284ACC222E93BB6A00E5D89A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = CAA33FEE2F1C8AF6000E84EA;
+			remoteInfo = Thread_Widget_1Extension;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		CAA340022F1C8AF7000E84EA /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				CAA340012F1C8AF7000E84EA /* Thread_Widget_1Extension.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		284ACC2A2E93BB6A00E5D89A /* Thread_Ver_0.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Thread_Ver_0.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		284ACC382E93BB6B00E5D89A /* Thread_Ver_0Tests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = Thread_Ver_0Tests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		284ACC422E93BB6B00E5D89A /* Thread_Ver_0UITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = Thread_Ver_0UITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		CAA33FEF2F1C8AF6000E84EA /* Thread_Widget_1Extension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = Thread_Widget_1Extension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		CAA33FF12F1C8AF6000E84EA /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = /System/Library/Frameworks/WidgetKit.framework; sourceTree = "<absolute>"; };
+		CAA33FF32F1C8AF6000E84EA /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = /System/Library/Frameworks/SwiftUI.framework; sourceTree = "<absolute>"; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		CAA340052F1C8AF7000E84EA /* Exceptions for "Thread_Widget_1" folder in "Thread_Widget_1Extension" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = CAA33FEE2F1C8AF6000E84EA /* Thread_Widget_1Extension */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		284ACC2C2E93BB6A00E5D89A /* Thread_Ver_0 */ = {
@@ -43,6 +83,14 @@
 		284ACC452E93BB6B00E5D89A /* Thread_Ver_0UITests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Thread_Ver_0UITests;
+			sourceTree = "<group>";
+		};
+		CAA33FF52F1C8AF6000E84EA /* Thread_Widget_1 */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				CAA340052F1C8AF7000E84EA /* Exceptions for "Thread_Widget_1" folder in "Thread_Widget_1Extension" target */,
+			);
+			path = Thread_Widget_1;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -69,6 +117,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CAA33FEC2F1C8AF6000E84EA /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CAA33FF42F1C8AF6000E84EA /* SwiftUI.framework in Frameworks */,
+				CAA33FF22F1C8AF6000E84EA /* WidgetKit.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -78,6 +135,8 @@
 				284ACC2C2E93BB6A00E5D89A /* Thread_Ver_0 */,
 				284ACC3B2E93BB6B00E5D89A /* Thread_Ver_0Tests */,
 				284ACC452E93BB6B00E5D89A /* Thread_Ver_0UITests */,
+				CAA33FF52F1C8AF6000E84EA /* Thread_Widget_1 */,
+				CAA33FF02F1C8AF6000E84EA /* Frameworks */,
 				284ACC2B2E93BB6A00E5D89A /* Products */,
 			);
 			sourceTree = "<group>";
@@ -88,8 +147,18 @@
 				284ACC2A2E93BB6A00E5D89A /* Thread_Ver_0.app */,
 				284ACC382E93BB6B00E5D89A /* Thread_Ver_0Tests.xctest */,
 				284ACC422E93BB6B00E5D89A /* Thread_Ver_0UITests.xctest */,
+				CAA33FEF2F1C8AF6000E84EA /* Thread_Widget_1Extension.appex */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		CAA33FF02F1C8AF6000E84EA /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				CAA33FF12F1C8AF6000E84EA /* WidgetKit.framework */,
+				CAA33FF32F1C8AF6000E84EA /* SwiftUI.framework */,
+			);
+			name = Frameworks;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -102,10 +171,12 @@
 				284ACC262E93BB6A00E5D89A /* Sources */,
 				284ACC272E93BB6A00E5D89A /* Frameworks */,
 				284ACC282E93BB6A00E5D89A /* Resources */,
+				CAA340022F1C8AF7000E84EA /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				CAA340002F1C8AF7000E84EA /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				284ACC2C2E93BB6A00E5D89A /* Thread_Ver_0 */,
@@ -163,6 +234,28 @@
 			productReference = 284ACC422E93BB6B00E5D89A /* Thread_Ver_0UITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		CAA33FEE2F1C8AF6000E84EA /* Thread_Widget_1Extension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CAA340062F1C8AF7000E84EA /* Build configuration list for PBXNativeTarget "Thread_Widget_1Extension" */;
+			buildPhases = (
+				CAA33FEB2F1C8AF6000E84EA /* Sources */,
+				CAA33FEC2F1C8AF6000E84EA /* Frameworks */,
+				CAA33FED2F1C8AF6000E84EA /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				CAA33FF52F1C8AF6000E84EA /* Thread_Widget_1 */,
+			);
+			name = Thread_Widget_1Extension;
+			packageProductDependencies = (
+			);
+			productName = Thread_Widget_1Extension;
+			productReference = CAA33FEF2F1C8AF6000E84EA /* Thread_Widget_1Extension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -170,7 +263,7 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
-				LastSwiftUpdateCheck = 1640;
+				LastSwiftUpdateCheck = 2610;
 				LastUpgradeCheck = 1640;
 				TargetAttributes = {
 					284ACC292E93BB6A00E5D89A = {
@@ -183,6 +276,9 @@
 					284ACC412E93BB6B00E5D89A = {
 						CreatedOnToolsVersion = 16.4;
 						TestTargetID = 284ACC292E93BB6A00E5D89A;
+					};
+					CAA33FEE2F1C8AF6000E84EA = {
+						CreatedOnToolsVersion = 26.1.1;
 					};
 				};
 			};
@@ -203,6 +299,7 @@
 				284ACC292E93BB6A00E5D89A /* Thread_Ver_0 */,
 				284ACC372E93BB6B00E5D89A /* Thread_Ver_0Tests */,
 				284ACC412E93BB6B00E5D89A /* Thread_Ver_0UITests */,
+				CAA33FEE2F1C8AF6000E84EA /* Thread_Widget_1Extension */,
 			);
 		};
 /* End PBXProject section */
@@ -223,6 +320,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		284ACC402E93BB6B00E5D89A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CAA33FED2F1C8AF6000E84EA /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -253,6 +357,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CAA33FEB2F1C8AF6000E84EA /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -265,6 +376,11 @@
 			isa = PBXTargetDependency;
 			target = 284ACC292E93BB6A00E5D89A /* Thread_Ver_0 */;
 			targetProxy = 284ACC432E93BB6B00E5D89A /* PBXContainerItemProxy */;
+		};
+		CAA340002F1C8AF7000E84EA /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = CAA33FEE2F1C8AF6000E84EA /* Thread_Widget_1Extension */;
+			targetProxy = CAA33FFF2F1C8AF7000E84EA /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -555,6 +671,90 @@
 			};
 			name = Release;
 		};
+		CAA340032F1C8AF7000E84EA /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = JWWZTL2S7W;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Thread_Widget_1/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Thread_Widget_1;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 15.6;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 15.7;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "shauncheh.Thread-Ver-0.Thread-Widget-1";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2,7";
+				XROS_DEPLOYMENT_TARGET = 26.1;
+			};
+			name = Debug;
+		};
+		CAA340042F1C8AF7000E84EA /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = JWWZTL2S7W;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Thread_Widget_1/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Thread_Widget_1;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 15.6;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 15.7;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "shauncheh.Thread-Ver-0.Thread-Widget-1";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2,7";
+				XROS_DEPLOYMENT_TARGET = 26.1;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -590,6 +790,15 @@
 			buildConfigurations = (
 				284ACC532E93BB6B00E5D89A /* Debug */,
 				284ACC542E93BB6B00E5D89A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CAA340062F1C8AF7000E84EA /* Build configuration list for PBXNativeTarget "Thread_Widget_1Extension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CAA340032F1C8AF7000E84EA /* Debug */,
+				CAA340042F1C8AF7000E84EA /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

@@ -320,9 +320,119 @@ class EventListDrawView: UIView {
     private var latestTouchPositions: [UITouch: CGPoint] = [:]
     var records: [Record] = [] {
         didSet {
-            // 更新内容大小
+            rebuildDisplayModel()
             updateContentSize()
         }
+    }
+
+    // MARK: - Date header rows (display model)
+    /// 将“日期”作为独立一行插入到自绘制列表中（不带圆圈/不可交互）
+    private enum DisplayItem {
+        case dateHeader(String)   // 已格式化的日期文本（yyyy-MM-dd）
+        case record(Int)          // records 的原始索引
+    }
+    
+    private let dateHeaderHeight: CGFloat = 24
+    private var displayItems: [DisplayItem] = []
+    /// 每个 display item 的内容内起始 y（不包含 drawingBounds.minY 与 contentOffset）
+    private var displayBaseMinY: [CGFloat] = []
+    /// recordIndex -> displayIndex，用于命中/锚定计算
+    private var recordIndexToDisplayIndex: [Int: Int] = [:]
+    /// 缓存：总内容高度（用于滚动边界）
+    private var cachedTotalHeight: CGFloat = 0
+    
+    private func displayItemHeight(_ item: DisplayItem) -> CGFloat {
+        switch item {
+        case .dateHeader:
+            return dateHeaderHeight
+        case .record:
+            return EventEntity.itemHeight
+        }
+    }
+    
+    private func rebuildDisplayModel() {
+        displayItems.removeAll(keepingCapacity: true)
+        displayBaseMinY.removeAll(keepingCapacity: true)
+        recordIndexToDisplayIndex.removeAll(keepingCapacity: true)
+        cachedTotalHeight = 0
+        
+        guard !records.isEmpty else { return }
+        
+        var currentDayKey: String? = nil
+        for i in stride(from: records.count - 1, through: 0, by: -1) {
+            let key = dayKey(from: records[i])
+            if key != currentDayKey {
+                displayItems.append(.dateHeader(formatDayKey(key)))
+                currentDayKey = key
+            }
+            displayItems.append(.record(i))
+        }
+        
+        var y: CGFloat = edgePadding
+        for (displayIndex, item) in displayItems.enumerated() {
+            displayBaseMinY.append(y)
+            if case .record(let recordIndex) = item {
+                recordIndexToDisplayIndex[recordIndex] = displayIndex
+            }
+            y += displayItemHeight(item) + EventEntity.itemSpacing
+        }
+        if !displayItems.isEmpty {
+            y -= EventEntity.itemSpacing // 移除末尾多余间距
+        }
+        cachedTotalHeight = y + edgePadding
+    }
+    
+    /// 根据 records 原始索引计算其“内容区”中的 rect（非 pinned 情况）
+    private func contentRectForRecordIndex(_ recordIndex: Int, in drawingBounds: CGRect, offset: CGFloat) -> CGRect? {
+        guard let displayIndex = recordIndexToDisplayIndex[recordIndex],
+              displayIndex >= 0,
+              displayIndex < displayItems.count,
+              displayIndex < displayBaseMinY.count else { return nil }
+        guard case .record = displayItems[displayIndex] else { return nil }
+        
+        let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex] - offset
+        return CGRect(
+            x: drawingBounds.minX + 12,
+            y: itemMinY,
+            width: drawingBounds.width - 24,
+            height: EventEntity.itemHeight
+        )
+    }
+    
+    /// 在“内容区 y 坐标”（point.y + contentOffset - drawingBounds.minY）中定位 displayIndex（二分），用于命中测试
+    private func displayIndexAtContentY(_ contentY: CGFloat) -> Int? {
+        guard !displayBaseMinY.isEmpty else { return nil }
+        var lo = 0
+        var hi = displayBaseMinY.count - 1
+        var best: Int? = nil
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if displayBaseMinY[mid] <= contentY {
+                best = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        guard let idx = best, idx >= 0, idx < displayItems.count else { return nil }
+        let maxY = displayBaseMinY[idx] + displayItemHeight(displayItems[idx])
+        return (contentY <= maxY) ? idx : nil
+    }
+    
+    /// 从 Record.time 提取 dayKey（yyyyMMdd）
+    private func dayKey(from record: Record) -> String {
+        let t = record.time
+        guard t.count >= 8 else { return "" }
+        return String(t.prefix(8))
+    }
+    
+    /// 将 yyyyMMdd 转为 yyyy-MM-dd
+    private func formatDayKey(_ key: String) -> String {
+        guard key.count == 8 else { return key }
+        let y = key.prefix(4)
+        let m = key.dropFirst(4).prefix(2)
+        let d = key.suffix(2)
+        return "\(y)-\(m)-\(d)"
     }
     
     var customWidth: CGFloat? = nil {
@@ -416,47 +526,29 @@ class EventListDrawView: UIView {
             }
         }
 
-        var yOffset: CGFloat = 12 - contentOffset
         let circleRadius: CGFloat = 12  // 与绘制时的半径保持一致
+        let contentY = point.y + contentOffset - drawingBounds.minY
+        guard let displayIndex = displayIndexAtContentY(contentY),
+              displayIndex < displayItems.count,
+              displayIndex < displayBaseMinY.count else { return nil }
+        guard case .record(let recordIndex) = displayItems[displayIndex] else { return nil }
         
-        for (index, _) in records.reversed().enumerated() {
-            let itemRect = CGRect(
-                x: drawingBounds.minX + 12,
-                y: drawingBounds.minY + yOffset,
-                width: drawingBounds.width - 24,
-                height: EventEntity.itemHeight
-            )
-            
-            // 如果该项处于顶部/底部堆叠或单锚固定状态，则已在上面检测，避免重复
-            let originalIndex = records.count - 1 - index
-            if pinnedTopIndices.contains(originalIndex)
-                || pinnedBottomIndices.contains(originalIndex)
-                || (anchoredIndex == originalIndex && anchoredEdge != .none) {
-                yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
-                if itemRect.minY > drawingBounds.maxY { break }
-                continue
-            }
-            
-            // 计算圆圈中心位置
-            let circleCenterX = itemRect.maxX - circleRadius - 8
-            let circleCenterY = itemRect.midY
-            
-            // 检查点击点是否在圆圈范围内
-            let distance = sqrt(pow(point.x - circleCenterX, 2) + pow(point.y - circleCenterY, 2))
-            if distance <= circleRadius {
-                // 计算原始索引
-                return originalIndex
-            }
-            
-            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
-            
-            // 如果已经超出可见区域底部，提前退出
-            if itemRect.minY > drawingBounds.maxY {
-                break
-            }
+        // 如果该项处于顶部/底部堆叠或单锚固定状态，则已在上面检测，避免重复
+        if pinnedTopIndices.contains(recordIndex)
+            || pinnedBottomIndices.contains(recordIndex)
+            || (anchoredIndex == recordIndex && anchoredEdge != .none) {
+            return nil
         }
         
-        return nil
+        guard let itemRect = contentRectForRecordIndex(recordIndex, in: drawingBounds, offset: contentOffset) else { return nil }
+        
+        // 计算圆圈中心位置
+        let circleCenterX = itemRect.maxX - circleRadius - 8
+        let circleCenterY = itemRect.midY
+        
+        let dx = point.x - circleCenterX
+        let dy = point.y - circleCenterY
+        return (dx*dx + dy*dy) <= circleRadius*circleRadius ? recordIndex : nil
     }
 
     /// 检测点击位置是否在某个红色圆圈上
@@ -505,47 +597,31 @@ class EventListDrawView: UIView {
             }
         }
 
-        var yOffset: CGFloat = 12 - contentOffset
         let circleRadius: CGFloat = 12  // 红圈半径与绿圈一致
         let spacing: CGFloat = 8        // 红圈与绿圈之间的间距
-
-        for (index, _) in records.reversed().enumerated() {
-            let itemRect = CGRect(
-                x: drawingBounds.minX + 12,
-                y: drawingBounds.minY + yOffset,
-                width: drawingBounds.width - 24,
-                height: EventEntity.itemHeight
-            )
-
-            // 如果该项处于顶部/底部堆叠或单锚固定状态，则已在上面检测，避免重复
-            let originalIndex = records.count - 1 - index
-            if pinnedTopIndices.contains(originalIndex)
-                || pinnedBottomIndices.contains(originalIndex)
-                || (anchoredIndex == originalIndex && anchoredEdge != .none) {
-                yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
-                if itemRect.minY > drawingBounds.maxY { break }
-                continue
-            }
-
-            // 绿圈中心（用于计算红圈中心）
-            let greenCenterX = itemRect.maxX - circleRadius - 8
-            let greenCenterY = itemRect.midY
-
-            // 红圈中心：位于绿圈左侧（间距 + 一个直径）
-            let redCenterX = greenCenterX - (2 * circleRadius + spacing)
-            let redCenterY = greenCenterY
-
-            // 命中检测
-            let dx = point.x - redCenterX
-            let dy = point.y - redCenterY
-            if (dx * dx + dy * dy) <= circleRadius * circleRadius {
-                return originalIndex
-            }
-
-            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
-            if itemRect.minY > drawingBounds.maxY { break }
+        let contentY = point.y + contentOffset - drawingBounds.minY
+        guard let displayIndex = displayIndexAtContentY(contentY),
+              displayIndex < displayItems.count,
+              displayIndex < displayBaseMinY.count else { return nil }
+        guard case .record(let recordIndex) = displayItems[displayIndex] else { return nil }
+        
+        // 如果该项处于顶部/底部堆叠或单锚固定状态，则已在上面检测，避免重复
+        if pinnedTopIndices.contains(recordIndex)
+            || pinnedBottomIndices.contains(recordIndex)
+            || (anchoredIndex == recordIndex && anchoredEdge != .none) {
+            return nil
         }
-        return nil
+        
+        guard let itemRect = contentRectForRecordIndex(recordIndex, in: drawingBounds, offset: contentOffset) else { return nil }
+        
+        let greenCenterX = itemRect.maxX - circleRadius - 8
+        let greenCenterY = itemRect.midY
+        let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+        let redCenterY = greenCenterY
+        
+        let dx = point.x - redCenterX
+        let dy = point.y - redCenterY
+        return (dx*dx + dy*dy) <= circleRadius*circleRadius ? recordIndex : nil
     }
     
     /// 检测点击位置是否在某个橙色圆圈上（编辑）
@@ -593,42 +669,30 @@ class EventListDrawView: UIView {
             }
         }
         
-        var yOffset: CGFloat = 12 - contentOffset
         let circleRadius: CGFloat = 12
         let spacing: CGFloat = 8
+        let contentY = point.y + contentOffset - drawingBounds.minY
+        guard let displayIndex = displayIndexAtContentY(contentY),
+              displayIndex < displayItems.count,
+              displayIndex < displayBaseMinY.count else { return nil }
+        guard case .record(let recordIndex) = displayItems[displayIndex] else { return nil }
         
-        for (index, _) in records.reversed().enumerated() {
-            let itemRect = CGRect(
-                x: drawingBounds.minX + 12,
-                y: drawingBounds.minY + yOffset,
-                width: drawingBounds.width - 24,
-                height: EventEntity.itemHeight
-            )
-            
-            let originalIndex = records.count - 1 - index
-            if pinnedTopIndices.contains(originalIndex)
-                || pinnedBottomIndices.contains(originalIndex)
-                || (anchoredIndex == originalIndex && anchoredEdge != .none) {
-                yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
-                if itemRect.minY > drawingBounds.maxY { break }
-                continue
-            }
-            
-            let greenCenterX = itemRect.maxX - circleRadius - 8
-            let greenCenterY = itemRect.midY
-            let redCenterX = greenCenterX - (2 * circleRadius + spacing)
-            let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
-            
-            let dx = point.x - orangeCenterX
-            let dy = point.y - greenCenterY
-            if (dx * dx + dy * dy) <= circleRadius * circleRadius {
-                return originalIndex
-            }
-            
-            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
-            if itemRect.minY > drawingBounds.maxY { break }
+        if pinnedTopIndices.contains(recordIndex)
+            || pinnedBottomIndices.contains(recordIndex)
+            || (anchoredIndex == recordIndex && anchoredEdge != .none) {
+            return nil
         }
-        return nil
+        
+        guard let itemRect = contentRectForRecordIndex(recordIndex, in: drawingBounds, offset: contentOffset) else { return nil }
+        
+        let greenCenterX = itemRect.maxX - circleRadius - 8
+        let greenCenterY = itemRect.midY
+        let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+        let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+        
+        let dx = point.x - orangeCenterX
+        let dy = point.y - greenCenterY
+        return (dx*dx + dy*dy) <= circleRadius*circleRadius ? recordIndex : nil
     }
     
     /// 检测点击位置是否在某个蓝色圆圈上（用于图片预览）
@@ -691,52 +755,35 @@ class EventListDrawView: UIView {
             }
         }
 
-        var yOffset: CGFloat = 12 - contentOffset
         let circleRadius: CGFloat = 12
         let spacing: CGFloat = 8
-
-        for (index, record) in records.reversed().enumerated() {
-            let itemRect = CGRect(
-                x: drawingBounds.minX + 12,
-                y: drawingBounds.minY + yOffset,
-                width: drawingBounds.width - 24,
-                height: EventEntity.itemHeight
-            )
-
-            let originalIndex = records.count - 1 - index
-            if pinnedTopIndices.contains(originalIndex)
-                || pinnedBottomIndices.contains(originalIndex)
-                || (anchoredIndex == originalIndex && anchoredEdge != .none) {
-                yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
-                if itemRect.minY > drawingBounds.maxY { break }
-                continue
-            }
-
-            // 只有有附件的记录才有蓝色圆圈
-            guard let attachments = record.attachments, !attachments.isEmpty else {
-                yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
-                if itemRect.minY > drawingBounds.maxY { break }
-                continue
-            }
-
-            // 计算蓝圈中心：位于橙圈左侧
-            let greenCenterX = itemRect.maxX - circleRadius - 8
-            let greenCenterY = itemRect.midY
-            let redCenterX = greenCenterX - (2 * circleRadius + spacing)
-            let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
-            let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
-
-            // 命中检测
-            let dx = point.x - blueCenterX
-            let dy = point.y - greenCenterY
-            if (dx * dx + dy * dy) <= circleRadius * circleRadius {
-                return originalIndex
-            }
-
-            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
-            if itemRect.minY > drawingBounds.maxY { break }
+        let contentY = point.y + contentOffset - drawingBounds.minY
+        guard let displayIndex = displayIndexAtContentY(contentY),
+              displayIndex < displayItems.count,
+              displayIndex < displayBaseMinY.count else { return nil }
+        guard case .record(let recordIndex) = displayItems[displayIndex] else { return nil }
+        
+        if pinnedTopIndices.contains(recordIndex)
+            || pinnedBottomIndices.contains(recordIndex)
+            || (anchoredIndex == recordIndex && anchoredEdge != .none) {
+            return nil
         }
-        return nil
+        
+        let record = records[recordIndex]
+        guard let attachments = record.attachments, !attachments.isEmpty else { return nil }
+        _ = attachments // 仅用于判空；实际打开预览由外部回调处理
+        
+        guard let itemRect = contentRectForRecordIndex(recordIndex, in: drawingBounds, offset: contentOffset) else { return nil }
+        
+        let greenCenterX = itemRect.maxX - circleRadius - 8
+        let greenCenterY = itemRect.midY
+        let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+        let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+        let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
+        
+        let dx = point.x - blueCenterX
+        let dy = point.y - greenCenterY
+        return (dx*dx + dy*dy) <= circleRadius*circleRadius ? recordIndex : nil
     }
 
     /// 根据当前状态（优先连线，其次被选中）刷新锚定行
@@ -828,10 +875,8 @@ class EventListDrawView: UIView {
         // 收集候选并按实际 position.top 升序排序（越靠上越先处理）
         let candidates: [(idx: Int, minY: CGFloat)] = selectedIndices.compactMap { idx in
             guard idx >= 0 && idx < records.count else { return nil }
-            let reversedIndex = records.count - 1 - idx
-            let itemMinY = drawingBounds.minY + edgePadding - contentOffset
-                + CGFloat(reversedIndex) * stride
-            return (idx: idx, minY: itemMinY)
+            guard let rect = contentRectForRecordIndex(idx, in: drawingBounds, offset: contentOffset) else { return nil }
+            return (idx: idx, minY: rect.minY)
         }.sorted { lhs, rhs in
             if lhs.minY == rhs.minY { return lhs.idx < rhs.idx }
             return lhs.minY < rhs.minY
@@ -860,11 +905,8 @@ class EventListDrawView: UIView {
         
         let candidates: [(idx: Int, maxY: CGFloat)] = selectedIndices.compactMap { idx in
             guard idx >= 0 && idx < records.count else { return nil }
-            let reversedIndex = records.count - 1 - idx
-            let itemMinY = drawingBounds.minY + edgePadding - contentOffset
-                + CGFloat(reversedIndex) * stride
-            let itemMaxY = itemMinY + EventEntity.itemHeight
-            return (idx: idx, maxY: itemMaxY)
+            guard let rect = contentRectForRecordIndex(idx, in: drawingBounds, offset: contentOffset) else { return nil }
+            return (idx: idx, maxY: rect.maxY)
         }.sorted { lhs, rhs in
             if lhs.maxY == rhs.maxY { return lhs.idx > rhs.idx } // 靠后的记录优先保持稳定
             return lhs.maxY > rhs.maxY
@@ -938,20 +980,11 @@ class EventListDrawView: UIView {
             }
         }
 
-        var yOffset: CGFloat = edgePadding - contentOffset
-        for (reversedIndex, _) in records.reversed().enumerated() {
-            let itemRect = CGRect(
-                x: drawingBounds.minX + 12,
-                y: drawingBounds.minY + yOffset,
-                width: drawingBounds.width - 24,
-                height: EventEntity.itemHeight
-            )
-            if itemRect.contains(point) {
-                // 转回原始索引（倒序显示）
-                return records.count - 1 - reversedIndex
-            }
-            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
-            if itemRect.minY > drawingBounds.maxY { break }
+        let contentY = point.y + contentOffset - drawingBounds.minY
+        guard let displayIndex = displayIndexAtContentY(contentY),
+              displayIndex < displayItems.count else { return nil }
+        if case .record(let recordIndex) = displayItems[displayIndex] {
+            return recordIndex
         }
         return nil
     }
@@ -984,16 +1017,8 @@ class EventListDrawView: UIView {
             return CGPoint(x: circleCenterX, y: circleCenterY)
         }
 
-        // Default (non-anchored) position following contentOffset
-        let reversedIndex = records.count - 1 - index
-        let baseY = drawingBounds.minY + edgePadding - contentOffset
-        let yOffset = baseY + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
-        let itemRect = CGRect(
-            x: drawingBounds.minX + 12,
-            y: yOffset,
-            width: drawingBounds.width - 24,
-            height: EventEntity.itemHeight
-        )
+        // Default (non-anchored) position following contentOffset（考虑日期 header 行）
+        guard let itemRect = contentRectForRecordIndex(index, in: drawingBounds, offset: contentOffset) else { return nil }
         let circleRadius: CGFloat = 12
         let circleCenterX = itemRect.maxX - circleRadius - 8
         let circleCenterY = itemRect.midY
@@ -1039,38 +1064,23 @@ class EventListDrawView: UIView {
             if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
         }
 
-        // 4) 常规（非固定）位置的圆圈命中检测（倒序显示，需转换索引）
-        var yOffset: CGFloat = edgePadding - contentOffset
-        for (reversedIndex, _) in records.reversed().enumerated() {
-            let itemRect = CGRect(
-                x: drawingBounds.minX + 12,
-                y: drawingBounds.minY + yOffset,
-                width: drawingBounds.width - 24,
-                height: EventEntity.itemHeight
-            )
-
-            // 如果该项处于顶部堆叠或单锚固定状态，则已在上面检测，避免重复
-            let originalIndex = records.count - 1 - reversedIndex
-            if pinnedTopIndices.contains(originalIndex)
-                || pinnedBottomIndices.contains(originalIndex)
-                || (anchoredIndex == originalIndex && anchoredEdge != .none) {
-                yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
-                if itemRect.minY > drawingBounds.maxY { break }
-                continue
-            }
-
-            let center = CGPoint(x: itemRect.maxX - circleRadius - 8, y: itemRect.midY)
-            let dx = point.x - center.x
-            let dy = point.y - center.y
-            if (dx*dx + dy*dy) <= circleRadius*circleRadius {
-                return originalIndex
-            }
-
-            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
-            if itemRect.minY > drawingBounds.maxY { break }
+        // 4) 常规（非固定）位置的圆圈命中检测（考虑日期 header 行）
+        let contentY = point.y + contentOffset - drawingBounds.minY
+        guard let displayIndex = displayIndexAtContentY(contentY),
+              displayIndex < displayItems.count else { return nil }
+        guard case .record(let recordIndex) = displayItems[displayIndex] else { return nil }
+        
+        if pinnedTopIndices.contains(recordIndex)
+            || pinnedBottomIndices.contains(recordIndex)
+            || (anchoredIndex == recordIndex && anchoredEdge != .none) {
+            return nil
         }
-
-        return nil
+        
+        guard let itemRect = contentRectForRecordIndex(recordIndex, in: drawingBounds, offset: contentOffset) else { return nil }
+        let center = CGPoint(x: itemRect.maxX - circleRadius - 8, y: itemRect.midY)
+        let dx = point.x - center.x
+        let dy = point.y - center.y
+        return (dx*dx + dy*dy) <= circleRadius*circleRadius ? recordIndex : nil
     }
     
     // MARK: - 触摸事件处理
@@ -1350,51 +1360,38 @@ class EventListDrawView: UIView {
     
     /// 计算所有 EventEntity 的总高度
     private func calculateTotalHeight() -> CGFloat {
-        guard !records.isEmpty else { return 0 }
-        let itemCount = CGFloat(records.count)
-        let spacingCount = CGFloat(max(0, records.count - 1))
-        return itemCount * EventEntity.itemHeight + spacingCount * EventEntity.itemSpacing + 24  // 上下各12px padding
+        cachedTotalHeight
     }
     
     /// 计算当前可见的条目索引范围
     /// 返回值：(firstVisibleIndex, lastVisibleIndex, visibleIndices)
     fileprivate func calculateVisibleIndices() -> (first: Int?, last: Int?, indices: [Int]) {
-        guard !records.isEmpty else { return (nil, nil, []) }
+        guard !displayItems.isEmpty else { return (nil, nil, []) }
         
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
         
         var visibleIndices: [Int] = []
-        var yOffset: CGFloat = 12 - contentOffset
         
-        // 倒序遍历：最新的记录在最上面
-        for (reversedIndex, _) in records.reversed().enumerated() {
+        for (displayIndex, item) in displayItems.enumerated() {
+            guard displayIndex < displayBaseMinY.count else { break }
+            let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex] - contentOffset
             let itemRect = CGRect(
                 x: drawingBounds.minX + 12,
-                y: drawingBounds.minY + yOffset,
+                y: itemMinY,
                 width: drawingBounds.width - 24,
-                height: EventEntity.itemHeight
+                height: displayItemHeight(item)
             )
             
-            // 计算原始索引（用于日志输出）
-            let originalIndex = records.count - 1 - reversedIndex
+            if itemRect.minY > drawingBounds.maxY { break }
+            if itemRect.maxY < drawingBounds.minY { continue }
             
-            // 检查是否在可见区域内
-            if itemRect.maxY >= drawingBounds.minY && itemRect.minY <= drawingBounds.maxY {
-                visibleIndices.append(originalIndex)
-            }
-            
-            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
-            
-            // 提前退出：如果已经完全超出底部
-            if itemRect.minY > drawingBounds.maxY {
-                break
+            if case .record(let recordIndex) = item {
+                visibleIndices.append(recordIndex)
             }
         }
         
-        let first = visibleIndices.first
-        let last = visibleIndices.last
-        return (first, last, visibleIndices)
+        return (visibleIndices.first, visibleIndices.last, visibleIndices)
     }
 
     /// 根据当前 contentOffset 和锚定行的位置，决定是否需要在顶部或底部固定该行
@@ -1408,9 +1405,12 @@ class EventListDrawView: UIView {
         let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
 
         // 计算该行在最新 offset 下的内容内位置
-        let reversedIndex = records.count - 1 - aIndex
-        let itemMinY = drawingBounds.minY + edgePadding - newOffset + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
-        let itemMaxY = itemMinY + EventEntity.itemHeight
+        guard let rect = contentRectForRecordIndex(aIndex, in: drawingBounds, offset: newOffset) else {
+            anchoredEdge = .none
+            return
+        }
+        let itemMinY = rect.minY
+        let itemMaxY = rect.maxY
 
         // 动态上边界：若顶部已有堆叠悬浮（红选），以其底边作为新的“上边界”
         let baseTopEdge = drawingBounds.minY + edgePadding
@@ -1518,33 +1518,54 @@ class EventListDrawView: UIView {
         context.saveGState()
         context.clip(to: drawingBounds)
         
-        var yOffset: CGFloat = edgePadding - contentOffset  // 顶部 padding - 滚动偏移
-        
         // 虚拟化渲染统计
         var visibleCount = 0
         var skippedCount = 0
         
-        // 倒序显示：最新的记录在最上面
-        for (index, record) in records.reversed().enumerated() {
+        // displayItems 自上而下：日期 Header（独立一行） + record 行（带圆圈）
+        for (displayIndex, item) in displayItems.enumerated() {
+            guard displayIndex < displayBaseMinY.count else { break }
+            let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex] - contentOffset
+            let itemHeight = displayItemHeight(item)
             let itemRect = CGRect(
-                x: drawingBounds.minX + 12,  // 左边距
-                y: drawingBounds.minY + yOffset,
-                width: drawingBounds.width - 24,  // 左右各12px
-                height: EventEntity.itemHeight
+                x: drawingBounds.minX + 12,
+                y: itemMinY,
+                width: drawingBounds.width - 24,
+                height: itemHeight
             )
             
-            // 如果该项为当前锚定且处于固定状态，或在顶部堆叠集合中，跳过随内容的绘制（稍后以悬浮方式绘制）
-            let originalIndex = records.count - 1 - index
-            if (anchoredEdge != .none && anchoredIndex == originalIndex)
-                || pinnedTopIndices.contains(originalIndex)
-                || pinnedBottomIndices.contains(originalIndex) {
-                yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
+            // 提前退出：若当前 item 已完全超出底部，后续 item 都不可见
+            if itemRect.minY > drawingBounds.maxY { break }
+            
+            // 虚拟化渲染：只绘制在可见区域内的 item
+            guard itemRect.maxY >= drawingBounds.minY && itemRect.minY <= drawingBounds.maxY else {
+                skippedCount += 1
                 continue
             }
-
-            // 虚拟化渲染：只绘制在可见区域内的 EventEntity
-            if itemRect.maxY >= drawingBounds.minY && itemRect.minY <= drawingBounds.maxY {
-                // 在可见区域内，执行绘制
+            
+            switch item {
+            case .dateHeader(let text):
+                let insetRect = itemRect.insetBy(dx: 12, dy: 4)
+                let paragraphStyle = NSMutableParagraphStyle()
+                paragraphStyle.alignment = .left
+                paragraphStyle.lineBreakMode = .byTruncatingTail
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 13, weight: .semibold),
+                    .foregroundColor: UIColor.secondaryLabel,
+                    .paragraphStyle: paragraphStyle
+                ]
+                (text as NSString).draw(in: insetRect, withAttributes: attributes)
+                visibleCount += 1
+                
+            case .record(let recordIndex):
+                // 如果该项为当前锚定且处于固定状态，或在顶部/底部堆叠集合中，跳过随内容的绘制（稍后以悬浮方式绘制）
+                if (anchoredEdge != .none && anchoredIndex == recordIndex)
+                    || pinnedTopIndices.contains(recordIndex)
+                    || pinnedBottomIndices.contains(recordIndex) {
+                    continue
+                }
+                
+                let record = records[recordIndex]
                 EventEntity.draw(record: record, in: itemRect, context: context)
                 
                 // 在右边绘制绿色圆形（垂直居中）
@@ -1561,7 +1582,7 @@ class EventListDrawView: UIView {
                 
                 context.setFillColor(UIColor.green.cgColor)
                 context.fillEllipse(in: greenCircleRect)
-
+                
                 // 红色圆圈（选中）
                 let redCenterX = greenCenterX - (2 * circleRadius + spacing)
                 let redCircleRect = CGRect(
@@ -1615,20 +1636,6 @@ class EventListDrawView: UIView {
                 }
                 
                 visibleCount += 1
-            } else {
-                // 不在可见区域内，跳过绘制
-                skippedCount += 1
-            }
-            
-            // 移动到下一个 EventEntity 的位置
-            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
-            
-            // 提前退出优化：如果当前 item 已完全超出底部，后续 item 都不可见
-            if itemRect.minY > drawingBounds.maxY {
-                let remainingCount = records.count - index - 1
-                skippedCount += remainingCount
-                // Debugger.log("📱 EventEntity[\(index)] 已超出可见区域底部，跳过剩余 \(remainingCount) 个")
-                break
             }
         }
 
@@ -1884,14 +1891,8 @@ class EventListDrawView: UIView {
                     } else if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
                         rectToHighlight = anchoredPinnedRect(in: drawingBounds)
                     } else {
-                        let reversedIndex = records.count - 1 - idx
-                        let y = drawingBounds.minY + edgePadding - contentOffset + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
-                        rectToHighlight = CGRect(
-                            x: drawingBounds.minX + 12,
-                            y: y,
-                            width: drawingBounds.width - 24,
-                            height: EventEntity.itemHeight
-                        )
+                        rectToHighlight = contentRectForRecordIndex(idx, in: drawingBounds, offset: contentOffset)
+                            ?? CGRect(x: drawingBounds.minX + 12, y: drawingBounds.minY, width: drawingBounds.width - 24, height: EventEntity.itemHeight)
                     }
                     context.setFillColor(overlayColor)
                     context.fill(rectToHighlight)
@@ -1914,14 +1915,8 @@ class EventListDrawView: UIView {
                 } else if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
                     rectToHighlight = anchoredPinnedRect(in: drawingBounds)
                 } else {
-                    let reversedIndex = records.count - 1 - idx
-                    let y = drawingBounds.minY + edgePadding - contentOffset + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
-                    rectToHighlight = CGRect(
-                        x: drawingBounds.minX + 12,
-                        y: y,
-                        width: drawingBounds.width - 24,
-                        height: EventEntity.itemHeight
-                    )
+                    rectToHighlight = contentRectForRecordIndex(idx, in: drawingBounds, offset: contentOffset)
+                        ?? CGRect(x: drawingBounds.minX + 12, y: drawingBounds.minY, width: drawingBounds.width - 24, height: EventEntity.itemHeight)
                 }
                 context.setFillColor(overlayColor)
                 context.fill(rectToHighlight)
@@ -1942,14 +1937,8 @@ class EventListDrawView: UIView {
             } else if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
                 rectToHighlight = anchoredPinnedRect(in: drawingBounds)
             } else {
-                let reversedIndex = records.count - 1 - idx
-                let y = drawingBounds.minY + edgePadding - contentOffset + CGFloat(reversedIndex) * (EventEntity.itemHeight + EventEntity.itemSpacing)
-                rectToHighlight = CGRect(
-                    x: drawingBounds.minX + 12,
-                    y: y,
-                    width: drawingBounds.width - 24,
-                    height: EventEntity.itemHeight
-                )
+                rectToHighlight = contentRectForRecordIndex(idx, in: drawingBounds, offset: contentOffset)
+                    ?? CGRect(x: drawingBounds.minX + 12, y: drawingBounds.minY, width: drawingBounds.width - 24, height: EventEntity.itemHeight)
             }
             context.setFillColor(overlayColor)
             context.fill(rectToHighlight)
@@ -2022,8 +2011,102 @@ struct EventListViewMacOS: NSViewRepresentable {
 class EventListDrawViewMac: NSView {
     var records: [Record] = [] {
         didSet {
+            rebuildDisplayModel()
             updateContentSize()
         }
+    }
+
+    // MARK: - Date header rows (display model)
+    private enum DisplayItem {
+        case dateHeader(String)   // yyyy-MM-dd
+        case record(Int)          // records 原始索引
+    }
+    
+    private let dateHeaderHeight: CGFloat = 24
+    private var displayItems: [DisplayItem] = []
+    private var displayBaseMinY: [CGFloat] = []
+    private var recordIndexToDisplayIndex: [Int: Int] = [:]
+    private var cachedTotalHeight: CGFloat = 0
+    
+    private func displayItemHeight(_ item: DisplayItem) -> CGFloat {
+        switch item {
+        case .dateHeader: return dateHeaderHeight
+        case .record: return EventEntity.itemHeight
+        }
+    }
+    
+    private func rebuildDisplayModel() {
+        displayItems.removeAll(keepingCapacity: true)
+        displayBaseMinY.removeAll(keepingCapacity: true)
+        recordIndexToDisplayIndex.removeAll(keepingCapacity: true)
+        cachedTotalHeight = 0
+        
+        guard !records.isEmpty else { return }
+        
+        var currentDayKey: String? = nil
+        for i in stride(from: records.count - 1, through: 0, by: -1) {
+            let key = dayKey(from: records[i])
+            if key != currentDayKey {
+                displayItems.append(.dateHeader(formatDayKey(key)))
+                currentDayKey = key
+            }
+            displayItems.append(.record(i))
+        }
+        
+        let edgePadding: CGFloat = 12
+        var y: CGFloat = edgePadding
+        for (displayIndex, item) in displayItems.enumerated() {
+            displayBaseMinY.append(y)
+            if case .record(let recordIndex) = item {
+                recordIndexToDisplayIndex[recordIndex] = displayIndex
+            }
+            y += displayItemHeight(item) + EventEntity.itemSpacing
+        }
+        if !displayItems.isEmpty { y -= EventEntity.itemSpacing }
+        cachedTotalHeight = y + edgePadding
+    }
+    
+    private func dayKey(from record: Record) -> String {
+        let t = record.time
+        guard t.count >= 8 else { return "" }
+        return String(t.prefix(8))
+    }
+    
+    private func formatDayKey(_ key: String) -> String {
+        guard key.count == 8 else { return key }
+        let y = key.prefix(4)
+        let m = key.dropFirst(4).prefix(2)
+        let d = key.suffix(2)
+        return "\(y)-\(m)-\(d)"
+    }
+    
+    private func contentRectForRecordIndex(_ recordIndex: Int, in drawingBounds: CGRect, offset: CGFloat) -> CGRect? {
+        guard let displayIndex = recordIndexToDisplayIndex[recordIndex],
+              displayIndex >= 0,
+              displayIndex < displayItems.count,
+              displayIndex < displayBaseMinY.count else { return nil }
+        guard case .record = displayItems[displayIndex] else { return nil }
+        let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex] - offset
+        return CGRect(x: drawingBounds.minX + 12, y: itemMinY, width: drawingBounds.width - 24, height: EventEntity.itemHeight)
+    }
+    
+    private func displayIndexAtContentY(_ contentY: CGFloat) -> Int? {
+        guard !displayBaseMinY.isEmpty else { return nil }
+        var lo = 0
+        var hi = displayBaseMinY.count - 1
+        var best: Int? = nil
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if displayBaseMinY[mid] <= contentY {
+                best = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        guard let idx = best, idx >= 0, idx < displayItems.count else { return nil }
+        let maxY = displayBaseMinY[idx] + displayItemHeight(displayItems[idx])
+        return (contentY <= maxY) ? idx : nil
     }
     
     var customWidth: CGFloat? = nil {
@@ -2211,39 +2294,18 @@ class EventListDrawViewMac: NSView {
         let drawingWidth = customWidth ?? bounds.width
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
-        
-        var yOffset: CGFloat = 12 - contentOffset
         let circleRadius: CGFloat = 6
+        let contentY = point.y + contentOffset - drawingBounds.minY
+        guard let displayIndex = displayIndexAtContentY(contentY),
+              displayIndex < displayItems.count else { return nil }
+        guard case .record(let recordIndex) = displayItems[displayIndex] else { return nil }
+        guard let itemRect = contentRectForRecordIndex(recordIndex, in: drawingBounds, offset: contentOffset) else { return nil }
         
-        for (index, _) in records.reversed().enumerated() {
-            let itemRect = CGRect(
-                x: drawingBounds.minX + 12,
-                y: drawingBounds.minY + yOffset,
-                width: drawingBounds.width - 24,
-                height: EventEntity.itemHeight
-            )
-            
-            // 计算圆圈中心位置
-            let circleCenterX = itemRect.maxX - circleRadius - 8
-            let circleCenterY = itemRect.midY
-            
-            // 检查点击点是否在圆圈范围内
-            let distance = sqrt(pow(point.x - circleCenterX, 2) + pow(point.y - circleCenterY, 2))
-            if distance <= circleRadius {
-                // 计算原始索引
-                let originalIndex = records.count - 1 - index
-                return originalIndex
-            }
-            
-            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
-            
-            // 如果已经超出可见区域底部，提前退出
-            if itemRect.minY > drawingBounds.maxY {
-                break
-            }
-        }
-        
-        return nil
+        let circleCenterX = itemRect.maxX - circleRadius - 8
+        let circleCenterY = itemRect.midY
+        let dx = point.x - circleCenterX
+        let dy = point.y - circleCenterY
+        return (dx*dx + dy*dy) <= circleRadius*circleRadius ? recordIndex : nil
     }
     
     // 处理鼠标点击，确保视图成为第一响应者
@@ -2371,51 +2433,36 @@ class EventListDrawViewMac: NSView {
     
     /// 计算所有 EventEntity 的总高度
     private func calculateTotalHeight() -> CGFloat {
-        guard !records.isEmpty else { return 0 }
-        let itemCount = CGFloat(records.count)
-        let spacingCount = CGFloat(max(0, records.count - 1))
-        return itemCount * EventEntity.itemHeight + spacingCount * EventEntity.itemSpacing + 24
+        cachedTotalHeight
     }
     
     /// 计算当前可见的条目索引范围
     /// 返回值：(firstVisibleIndex, lastVisibleIndex, visibleIndices)
     fileprivate func calculateVisibleIndices() -> (first: Int?, last: Int?, indices: [Int]) {
-        guard !records.isEmpty else { return (nil, nil, []) }
+        guard !displayItems.isEmpty else { return (nil, nil, []) }
         
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
         
         var visibleIndices: [Int] = []
-        var yOffset: CGFloat = 12 - contentOffset
         
-        // 倒序遍历：最新的记录在最上面
-        for (reversedIndex, _) in records.reversed().enumerated() {
+        for (displayIndex, item) in displayItems.enumerated() {
+            guard displayIndex < displayBaseMinY.count else { break }
+            let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex] - contentOffset
             let itemRect = CGRect(
                 x: drawingBounds.minX + 12,
-                y: drawingBounds.minY + yOffset,
+                y: itemMinY,
                 width: drawingBounds.width - 24,
-                height: EventEntity.itemHeight
+                height: displayItemHeight(item)
             )
-            
-            // 计算原始索引（用于日志输出）
-            let originalIndex = records.count - 1 - reversedIndex
-            
-            // 检查是否在可见区域内
-            if itemRect.maxY >= drawingBounds.minY && itemRect.minY <= drawingBounds.maxY {
-                visibleIndices.append(originalIndex)
-            }
-            
-            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
-            
-            // 提前退出：如果已经完全超出底部
-            if itemRect.minY > drawingBounds.maxY {
-                break
+            if itemRect.minY > drawingBounds.maxY { break }
+            if itemRect.maxY < drawingBounds.minY { continue }
+            if case .record(let recordIndex) = item {
+                visibleIndices.append(recordIndex)
             }
         }
         
-        let first = visibleIndices.first
-        let last = visibleIndices.last
-        return (first, last, visibleIndices)
+        return (visibleIndices.first, visibleIndices.last, visibleIndices)
     }
     
     override var intrinsicContentSize: NSSize {
@@ -2441,37 +2488,53 @@ class EventListDrawViewMac: NSView {
         context.saveGState()
         context.clip(to: drawingBounds)
         
-        var yOffset: CGFloat = 12 - contentOffset  // 顶部 padding - 滚动偏移
-        
         // 虚拟化渲染统计
         var visibleCount = 0
         var skippedCount = 0
         
-        // 倒序显示：最新的记录在最上面
-        for (index, record) in records.reversed().enumerated() {
+        for (displayIndex, item) in displayItems.enumerated() {
+            guard displayIndex < displayBaseMinY.count else { break }
+            let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex] - contentOffset
             let itemRect = CGRect(
-                x: drawingBounds.minX + 12,  // 左边距
-                y: drawingBounds.minY + yOffset,
-                width: drawingBounds.width - 24,  // 左右各12px
-                height: EventEntity.itemHeight
+                x: drawingBounds.minX + 12,
+                y: itemMinY,
+                width: drawingBounds.width - 24,
+                height: displayItemHeight(item)
             )
             
-            // 虚拟化渲染：只绘制在可见区域内的 EventEntity
-            if itemRect.maxY >= drawingBounds.minY && itemRect.minY <= drawingBounds.maxY {
-                // 在可见区域内，执行绘制
+            if itemRect.minY > drawingBounds.maxY { break }
+            if itemRect.maxY < drawingBounds.minY {
+                skippedCount += 1
+                continue
+            }
+            
+            switch item {
+            case .dateHeader(let text):
+                let paragraphStyle = NSMutableParagraphStyle()
+                paragraphStyle.alignment = .left
+                paragraphStyle.lineBreakMode = .byTruncatingTail
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                    .paragraphStyle: paragraphStyle
+                ]
+                (text as NSString).draw(in: itemRect.insetBy(dx: 12, dy: 4), withAttributes: attributes)
+                visibleCount += 1
+                
+            case .record(let recordIndex):
+                let record = records[recordIndex]
                 EventEntity.draw(record: record, in: itemRect, context: context)
                 
                 // 在右边绘制绿色圆形（垂直居中）
                 let circleRadius: CGFloat = 6
-                let circleCenterX = itemRect.maxX - circleRadius - 8  // 距离右边 8px
-                let circleCenterY = itemRect.midY  // 垂直居中
+                let circleCenterX = itemRect.maxX - circleRadius - 8
+                let circleCenterY = itemRect.midY
                 let circleRect = CGRect(
                     x: circleCenterX - circleRadius,
                     y: circleCenterY - circleRadius,
                     width: circleRadius * 2,
                     height: circleRadius * 2
                 )
-                
                 context.setFillColor(NSColor.green.cgColor)
                 context.fillEllipse(in: circleRect)
                 
@@ -2490,20 +2553,6 @@ class EventListDrawViewMac: NSView {
                 }
                 
                 visibleCount += 1
-            } else {
-                // 不在可见区域内，跳过绘制
-                skippedCount += 1
-            }
-            
-            // 移动到下一个 EventEntity 的位置
-            yOffset += EventEntity.itemHeight + EventEntity.itemSpacing
-            
-            // 提前退出优化：如果当前 item 已完全超出底部，后续 item 都不可见
-            if itemRect.minY > drawingBounds.maxY {
-                let remainingCount = records.count - index - 1
-                skippedCount += remainingCount
-                // Debugger.log("💻 EventEntity[\(index)] 已超出可见区域底部，跳过剩余 \(remainingCount) 个")
-                break
             }
         }
         
