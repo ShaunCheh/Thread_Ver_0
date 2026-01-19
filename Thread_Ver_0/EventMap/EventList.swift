@@ -229,6 +229,12 @@ class ScrollResponder: TouchResponder {
     /// 上一次触摸的Y坐标
     var lastY: CGFloat
     
+    /// 上一次采样时间戳（用于速度计算）
+    private var lastTimestamp: TimeInterval? = nil
+    
+    /// 最近一小段时间内的 offset 速度采样（pt/s），用于抬手时估算初速度
+    private var velocitySamples: [(t: TimeInterval, v: CGFloat)] = []
+    
     /// 弱引用到滚动视图（避免循环引用）
     weak var scrollView: EventListDrawView?
     
@@ -240,6 +246,7 @@ class ScrollResponder: TouchResponder {
     func handleMove(touch: UITouch, in view: UIView) {
         guard let scrollView = scrollView else { return }
 
+        let timestamp = touch.timestamp
         let currentY = touch.location(in: view).y
         let deltaY = currentY - lastY
 
@@ -253,6 +260,18 @@ class ScrollResponder: TouchResponder {
 
         // 更新锚定状态：决定顶部/底部固定
         scrollView.updateAnchorPinning(oldOffset: oldOffset, newOffset: newOffset)
+        
+        // 采样 offset 速度（pt/s），用于惯性滚动
+        if let lastT = lastTimestamp {
+            // 防止极小 dt 导致速度异常
+            let dt = max(1.0 / 240.0, timestamp - lastT)
+            let v = (newOffset - oldOffset) / dt
+            velocitySamples.append((t: timestamp, v: v))
+            // 只保留最近约 0.12s 的采样
+            let cutoff = timestamp - 0.12
+            velocitySamples.removeAll { $0.t < cutoff }
+        }
+        lastTimestamp = timestamp
 
         // 压缩单行日志输出
         let inputDirection = deltaY > 0 ? "向下↓" : "向上↑"
@@ -275,12 +294,35 @@ class ScrollResponder: TouchResponder {
     }
 
     func handleEnd(touch: UITouch) {
-        Debugger.log("📱 [触摸结束-滚动] 触摸点已移除")
+        // 根据最近采样估算抬手瞬间速度，交由视图在合适时机启动惯性
+        let v0 = estimateReleaseVelocity()
+        scrollView?.pendingInertiaVelocity = v0
+        Debugger.log("📱 [触摸结束-滚动] 触摸点已移除 v0=\(String(format: "%.1f", v0))pt/s")
     }
 
     /// 仅同步位置信息，避免被抑制滚动时跳变
     func synchronizePosition(with touch: UITouch, in view: UIView) {
         lastY = touch.location(in: view).y
+        lastTimestamp = touch.timestamp
+    }
+    
+    /// 估算抬手时的 offset 初速度（pt/s）：取最近窗口的加权平均（越近权重越高）
+    private func estimateReleaseVelocity() -> CGFloat {
+        guard !velocitySamples.isEmpty else { return 0 }
+        // 取最后最多 8 个点做加权平均，避免噪声
+        let samples = velocitySamples.suffix(8)
+        var sum: CGFloat = 0
+        var wsum: CGFloat = 0
+        var w: CGFloat = 1
+        for s in samples.reversed() {
+            sum += s.v * w
+            wsum += w
+            w *= 0.8
+        }
+        let v = (wsum > 0) ? (sum / wsum) : 0
+        // 限制极端速度，防止异常 dt 带来的爆速
+        let maxV: CGFloat = 8000
+        return max(-maxV, min(maxV, v))
     }
 }
 
@@ -289,6 +331,67 @@ class ScrollResponder: TouchResponder {
 /// iOS平台：自定义绘制视图
 /// 功能：在一个 UIView 中批量绘制所有 EventEntity，支持手动滚动（多点触摸）
 class EventListDrawView: UIView {
+    // MARK: - Inertia (iOS)
+    /// ScrollResponder 抬手估算的初速度（pt/s，contentOffset 方向：向上滚动为正）
+    fileprivate var pendingInertiaVelocity: CGFloat = 0
+    
+    private var displayLink: CADisplayLink? = nil
+    private var inertiaVelocity: CGFloat = 0
+    private var lastInertiaTimestamp: CFTimeInterval? = nil
+    private let inertiaRate: CGFloat = UIScrollView.DecelerationRate.normal.rawValue
+    
+    private var isDecelerating: Bool { displayLink != nil }
+    
+    private func stopDeceleration() {
+        displayLink?.invalidate()
+        displayLink = nil
+        inertiaVelocity = 0
+        lastInertiaTimestamp = nil
+        pendingInertiaVelocity = 0
+    }
+    
+    private func startDecelerationIfNeeded() {
+        let v0 = pendingInertiaVelocity
+        pendingInertiaVelocity = 0
+        
+        // 起步阈值：太小就不启动惯性（避免抖动）
+        guard abs(v0) > 30 else { return }
+        
+        stopDeceleration()
+        inertiaVelocity = v0
+        
+        let link = CADisplayLink(target: self, selector: #selector(stepInertia(_:)))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+    
+    @objc private func stepInertia(_ link: CADisplayLink) {
+        // 计算 dt（秒）
+        let now = link.timestamp
+        let dt: CFTimeInterval
+        if let last = lastInertiaTimestamp {
+            dt = max(1.0 / 120.0, now - last)
+        } else {
+            dt = max(1.0 / 120.0, link.duration)
+        }
+        lastInertiaTimestamp = now
+        
+        let oldOffset = contentOffset
+        contentOffset += inertiaVelocity * CGFloat(dt)
+        let newOffset = contentOffset
+        
+        // 保持锚定逻辑与手动滚动一致
+        updateAnchorPinning(oldOffset: oldOffset, newOffset: newOffset)
+        
+        // 指数衰减（模拟 UIScrollView decelerationRate）
+        inertiaVelocity *= pow(inertiaRate, CGFloat(dt) * 1000)
+        
+        // 停止条件：速度很小或已经撞到边界（offset 被 clamp 后不再变化）
+        if abs(inertiaVelocity) < 8 || newOffset == oldOffset {
+            stopDeceleration()
+        }
+    }
+    
     // MARK: - Anchoring state (iOS)
     private enum AnchorEdge { case none, top, bottom }
     private var anchoredIndex: Int? = nil
@@ -470,7 +573,7 @@ class EventListDrawView: UIView {
             pinnedBottomIndices = computePinnedBottomCandidates()
             setNeedsDisplay()
             // 仅在非主动滚动（没有 ScrollResponder）时输出单行偏移日志
-            if !hasActiveScrollResponder {
+            if !hasActiveScrollResponder && !isDecelerating {
                 Debugger.log("📱 偏移更新 | offset=\(String(format: "%.1f", contentOffset)) / max=\(String(format: "%.1f", maxOffset))")
             }
         }
@@ -1086,6 +1189,8 @@ class EventListDrawView: UIView {
     // MARK: - 触摸事件处理
     
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        // 任何新触摸开始都立即停止惯性，避免“惯性+手指接管”叠加
+        stopDeceleration()
         // 为每个触摸点分配响应者
         for touch in touches {
             let touchLocation = touch.location(in: self)
@@ -1307,6 +1412,11 @@ class EventListDrawView: UIView {
             // 栈模式：不在触点结束时直接修改 anchoredIndex，交由 anchorStack 决定
         }
         
+        // 仅当所有触点都结束时，才启动惯性（避免另一根手指还在圆圈交互时列表自己滑）
+        if touchResponders.isEmpty {
+            startDecelerationIfNeeded()
+        }
+        
         // 输出当前活跃的触摸点统计
         if touchResponders.isEmpty {
             Debugger.log("👆 所有触摸点已结束")
@@ -1342,6 +1452,11 @@ class EventListDrawView: UIView {
             touchResponders.removeValue(forKey: touch)
 
             // 栈模式：取消触点不直接切换或清除锚定
+        }
+        
+        // 取消时同样遵循：仅当没有任何触点时才启动惯性
+        if touchResponders.isEmpty {
+            startDecelerationIfNeeded()
         }
         
         // 输出当前活跃的触摸点统计
