@@ -264,7 +264,8 @@ class ScrollResponder: TouchResponder {
         // 采样 offset 速度（pt/s），用于惯性滚动
         if let lastT = lastTimestamp {
             // 防止极小 dt 导致速度异常
-            let dt = max(1.0 / 240.0, timestamp - lastT)
+            // dt 下限稍大一些，避免“轻推”时单帧尖峰被放大
+            let dt = max(1.0 / 120.0, timestamp - lastT)
             let v = (newOffset - oldOffset) / dt
             velocitySamples.append((t: timestamp, v: v))
             // 只保留最近约 0.12s 的采样
@@ -321,7 +322,7 @@ class ScrollResponder: TouchResponder {
         }
         let v = (wsum > 0) ? (sum / wsum) : 0
         // 限制极端速度，防止异常 dt 带来的爆速
-        let maxV: CGFloat = 8000
+        let maxV: CGFloat = 3000
         return max(-maxV, min(maxV, v))
     }
 }
@@ -338,7 +339,8 @@ class EventListDrawView: UIView {
     private var displayLink: CADisplayLink? = nil
     private var inertiaVelocity: CGFloat = 0
     private var lastInertiaTimestamp: CFTimeInterval? = nil
-    private let inertiaRate: CGFloat = UIScrollView.DecelerationRate.normal.rawValue
+    // 更克制的惯性：更快的衰减（比 normal 更“短”）
+    private let inertiaRate: CGFloat = UIScrollView.DecelerationRate.fast.rawValue
     
     private var isDecelerating: Bool { displayLink != nil }
     
@@ -355,10 +357,11 @@ class EventListDrawView: UIView {
         pendingInertiaVelocity = 0
         
         // 起步阈值：太小就不启动惯性（避免抖动）
-        guard abs(v0) > 30 else { return }
+        guard abs(v0) > 120 else { return }
         
         stopDeceleration()
-        inertiaVelocity = v0
+        // 缩放抬手初速度，让“轻推”惯性更短、更像系统列表
+        inertiaVelocity = v0 * 0.4
         
         let link = CADisplayLink(target: self, selector: #selector(stepInertia(_:)))
         link.add(to: .main, forMode: .common)
