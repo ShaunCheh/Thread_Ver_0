@@ -356,6 +356,11 @@ struct RecordList: View {
                 
                 Debugger.success("📋 JSON数组解析成功，共 \(loadedRecords.count) 条记录")
                 
+                // Widget 同步（方案A）：把当前周7天热力图（cue/move）写入 App Group，供 Widget 绘制
+                // File: Thread_Ver_0/RecordList.swift
+                // Function: loadRecords()
+                WidgetHeatmapWeekStore.syncCurrentWeekToAppGroup(records: loadedRecords)
+                
                 DispatchQueue.main.async {
                     self.records = loadedRecords
                     self.isLoading = false

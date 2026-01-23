@@ -299,6 +299,11 @@ class RecordFileWriter {
             try jsonString.write(to: fileURL, atomically: true, encoding: .utf8)
             Debugger.success("📁 defaultStore1.txt 写入成功！")
             
+            // Widget 同步（方案A）：更新“当前周7天热力图（cue/move）”到 App Group，供 Widget 绘制
+            // File: Thread_Ver_0/Record.swift
+            // Function: RecordFileWriter.appendRecordToFolderStore(_:)
+            WidgetHeatmapWeekStore.syncCurrentWeekToAppGroup(records: records)
+            
             // 验证写入
             let verifyContent = try String(contentsOf: fileURL, encoding: .utf8)
             Debugger.log("📁 验证写入后的文件字节数: \(verifyContent.count)")
@@ -365,6 +370,12 @@ class RecordFileWriter {
             
             try jsonString.write(to: fileURL, atomically: true, encoding: .utf8)
             Debugger.success("📁 [更新] 记录更新成功")
+            
+            // Widget 同步（方案A）：更新“当前周7天热力图（cue/move）”到 App Group，供 Widget 绘制
+            // File: Thread_Ver_0/Record.swift
+            // Function: RecordFileWriter.updateRecordInFolderStore(_:)
+            WidgetHeatmapWeekStore.syncCurrentWeekToAppGroup(records: records)
+            
             return .success(())
         } catch let error as DecodingError {
             Debugger.error("📁 [更新] 解码失败: \(error.localizedDescription)")

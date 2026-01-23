@@ -41,6 +41,10 @@ struct ThreadWidgetEntryView: View {
     let entry: ThreadWidgetEntry
     
     var body: some View {
+        let threadID = entry.configuration.thread?.id
+        let heatmap = threadID.flatMap { WidgetSharedThreadStore.loadHeatmapWeek(threadUUID: $0) }
+        let counts = heatmap?.counts ?? Array(repeating: 0, count: 7)
+        
         VStack(alignment: .leading, spacing: 8) {
             Text("Thread")
                 .font(.caption)
@@ -50,9 +54,40 @@ struct ThreadWidgetEntryView: View {
                 .font(.headline)
                 .lineLimit(2)
             
+            // 当前周 7 天热力图（cue/move）
+            Heatmap7View(counts: counts)
+            
             Spacer()
         }
         .containerBackground(.fill.tertiary, for: .widget)
+    }
+}
+
+@available(iOSApplicationExtension 17.0, *)
+private struct Heatmap7View: View {
+    let counts: [Int] // 7 items（周一→周日）
+    
+    var body: some View {
+        let values = counts.count == 7 ? counts : Array(counts.prefix(7)) + Array(repeating: 0, count: max(0, 7 - counts.count))
+        let maxC = max(1, values.max() ?? 0)
+        
+        return HStack(spacing: 4) {
+            ForEach(0..<7, id: \.self) { i in
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(color(for: values[i], max: maxC))
+                    .frame(width: 10, height: 10)
+                    .accessibilityLabel("weekdayIndex=\(i) count=\(values[i])")
+            }
+        }
+    }
+    
+    private func color(for c: Int, max: Int) -> Color {
+        // 功能：把计数映射到颜色强度（简单分段，避免在 widget 里做复杂渐变）
+        if c <= 0 { return Color.secondary.opacity(0.15) }
+        if c <= 1 { return Color.green.opacity(0.35) }
+        if c <= 3 { return Color.green.opacity(0.55) }
+        if c <= 6 { return Color.green.opacity(0.75) }
+        return Color.green.opacity(0.95)
     }
 }
 

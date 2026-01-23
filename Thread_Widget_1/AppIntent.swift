@@ -13,6 +13,7 @@ import AppIntents
 private enum WidgetSharedThreadStore {
     static let appGroupSuiteName = "group.shauncheh.Thread-Ver-0"
     static let appGroupThreadsKey = "sharedThreadsJSON"
+    static let appGroupHeatmapKey = "sharedThreadHeatmapWeekJSON"
     static let placeholderID = "__placeholder__"
     
     struct SharedThread: Codable, Identifiable {
@@ -37,6 +38,30 @@ private enum WidgetSharedThreadStore {
         } catch {
             print("[Widget] Decode threads failed: \(error)")
             return []
+        }
+    }
+    
+    struct HeatmapWeek: Codable {
+        let threadUUID: String
+        let dayKeys: [String]   // 7 items, yyyyMMdd (周一→周日)
+        let counts: [Int]       // 7 items, cue+move count per day
+        let updatedAt: String   // yyyyMMdd_HHmmss
+    }
+    
+    static func loadHeatmapWeek(threadUUID: String) -> HeatmapWeek? {
+        guard let defaults = UserDefaults(suiteName: appGroupSuiteName) else {
+            print("[Widget] AppGroup UserDefaults unavailable: \(appGroupSuiteName)")
+            return nil
+        }
+        guard let data = defaults.data(forKey: appGroupHeatmapKey), !data.isEmpty else {
+            return nil
+        }
+        do {
+            let payload = try JSONDecoder().decode([String: HeatmapWeek].self, from: data)
+            return payload[threadUUID]
+        } catch {
+            print("[Widget] Decode heatmap failed: \(error)")
+            return nil
         }
     }
 }
