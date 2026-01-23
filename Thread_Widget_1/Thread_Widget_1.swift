@@ -46,12 +46,10 @@ struct ThreadWidgetEntryView: View {
         let counts = heatmap?.counts ?? Array(repeating: 0, count: 7)
         
         VStack(alignment: .leading, spacing: 8) {
-            Text("Thread")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            
             Text(entry.configuration.thread?.title ?? "未选择 Thread")
-                .font(.headline)
+                // 功能：Widget 里标题更克制，给热力图留空间
+                .font(.subheadline)
+                .fontWeight(.semibold)
                 .lineLimit(2)
             
             // 当前周 7 天热力图（cue/move）
@@ -97,12 +95,15 @@ private struct Heatmap7View: View {
     }
     
     private func color(for c: Int, max: Int) -> Color {
-        // 功能：把计数映射到颜色强度（简单分段，避免在 widget 里做复杂渐变）
+        // 功能：把计数映射到更“绿”的颜色强度（避免系统 Color.green 在某些背景下偏灰的观感）
         if c <= 0 { return Color.secondary.opacity(0.15) }
-        if c <= 1 { return Color.green.opacity(0.35) }
-        if c <= 3 { return Color.green.opacity(0.55) }
-        if c <= 6 { return Color.green.opacity(0.75) }
-        return Color.green.opacity(0.95)
+        
+        // 更饱和的绿色基底（偏亮）
+        let vividGreen = Color(red: 0.10, green: 0.85, blue: 0.25)
+        if c <= 1 { return vividGreen.opacity(0.35) }
+        if c <= 3 { return vividGreen.opacity(0.55) }
+        if c <= 6 { return vividGreen.opacity(0.75) }
+        return vividGreen.opacity(0.95)
     }
 }
 
