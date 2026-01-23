@@ -10,7 +10,8 @@ import AppIntents
 
 // MARK: - Widget configurable Thread list (iOS 17+)
 
-private enum WidgetSharedThreadStore {
+// 注意：该 Store 需要在同一 Widget Extension 内被多个文件复用（例如 Thread_Widget_1.swift），因此不能是 private
+enum WidgetSharedThreadStore {
     static let appGroupSuiteName = "group.shauncheh.Thread-Ver-0"
     static let appGroupThreadsKey = "sharedThreadsJSON"
     static let appGroupHeatmapKey = "sharedThreadHeatmapWeekJSON"
