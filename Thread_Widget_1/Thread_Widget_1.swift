@@ -71,12 +71,27 @@ private struct Heatmap7View: View {
         let values = counts.count == 7 ? counts : Array(counts.prefix(7)) + Array(repeating: 0, count: max(0, 7 - counts.count))
         let maxC = max(1, values.max() ?? 0)
         
-        return HStack(spacing: 4) {
-            ForEach(0..<7, id: \.self) { i in
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(color(for: values[i], max: maxC))
-                    .frame(width: 10, height: 10)
-                    .accessibilityLabel("weekdayIndex=\(i) count=\(values[i])")
+        // 功能：热力图上方显示“周几”，下方显示 7 格热力块（周一→周日）
+        let weekdayLabels = ["一", "二", "三", "四", "五", "六", "日"]
+        
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                ForEach(0..<7, id: \.self) { i in
+                    Text(weekdayLabels[i])
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 10, height: 10, alignment: .center)
+                        .accessibilityLabel("weekdayIndex=\(i)")
+                }
+            }
+            
+            HStack(spacing: 4) {
+                ForEach(0..<7, id: \.self) { i in
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(color(for: values[i], max: maxC))
+                        .frame(width: 10, height: 10)
+                        .accessibilityLabel("weekdayIndex=\(i) count=\(values[i])")
+                }
             }
         }
     }
