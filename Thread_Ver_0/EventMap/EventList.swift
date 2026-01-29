@@ -1053,16 +1053,30 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         return indentPx / s  // 屏幕像素语义 -> 世界单位
     }
 
+    /// 以“thread 泳道竖线”为起点，卡片左边到泳道的固定间距（屏幕像素语义）
+    /// - 仅在缩小（scale<1）且开始缩进时生效；正常 100% 不引入额外左空白
+    private func laneToCardGapWorld() -> CGFloat {
+        let s = max(zoomScale, 0.0001)
+        if s >= 0.999 { return 0 }
+        let gapPx: CGFloat = 10
+        return gapPx / s
+    }
+
     private func indentWorld(for recordIndex: Int) -> CGFloat {
+        let perLevel = indentWorldPerLevel()
+        if perLevel <= 0.0001 { return 0 }
         let level = levelByRecordIndex[recordIndex] ?? 0
-        return CGFloat(level) * indentWorldPerLevel()
+        // 语义：泳道竖线是 thread 的左侧起点；卡片在其右侧保持固定 gap
+        return CGFloat(level) * perLevel + laneToCardGapWorld()
     }
 
     private func contentWorldWidth() -> CGFloat {
         let viewportW = viewportScreenSize().width
         guard viewportW > 0 else { return viewportW }
         let maxLevel = levelByRecordIndex.values.max() ?? 0
-        return viewportW + CGFloat(maxLevel) * indentWorldPerLevel()
+        let perLevel = indentWorldPerLevel()
+        if perLevel <= 0.0001 { return viewportW }
+        return viewportW + CGFloat(maxLevel) * perLevel + laneToCardGapWorld()
     }
     
     /// 根据 records 原始索引计算其“内容区”中的 rect（非 pinned 情况）
@@ -2326,15 +2340,14 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         if zoomScale < 0.999, indentPerLevel > 0.0001 {
             context.saveGState()
             
-            let laneInsetPx: CGFloat = 10
             let horizontalGapPx: CGFloat = 4
             let nodeRadiusPx: CGFloat = 2.5
             let lineWidthPx: CGFloat = 1.0
             
-            let laneInsetW = laneInsetPx / max(zoomScale, 0.0001)
             let horizontalGapW = horizontalGapPx / max(zoomScale, 0.0001)
             let nodeRadiusW = nodeRadiusPx / max(zoomScale, 0.0001)
             let lineWidthW = lineWidthPx / max(zoomScale, 0.0001) // 保持屏幕像素语义（线宽不随缩放变得不可见）
+            let minVisibleMarginW: CGFloat = 2 / max(zoomScale, 0.0001) // 防止 level=0 泳道被算到可视区左侧外而被 clip 掉
             
             let lineColor = UIColor.systemGray3.withAlphaComponent(0.85).cgColor
             context.setStrokeColor(lineColor)
@@ -2367,7 +2380,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             
             func laneX(for threadUUID: String) -> CGFloat? {
                 guard let lvl = levelByThreadUUID[threadUUID] else { return nil }
-                return drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel - laneInsetW
+                // 语义：竖线就是 thread 的左侧起点（泳道），因此不再向左做 inset 偏移
+                let raw = drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel
+                return max(drawingBounds.minX + minVisibleMarginW, raw)
             }
             
             var nodes: [ThreadNode] = []
@@ -2481,8 +2496,11 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                     context.strokePath()
                 }
                 
-                // 横向短线：从泳道到矩形左侧（留一个小 gap，避免压住卡片边框）
-                let endX = max(n.laneX, n.rectMinX - horizontalGapW)
+                // 横向短线：从泳道到卡片
+                // - 通常连到卡片左侧外一点（不压边框）
+                // - 但当 level=0 时卡片几乎贴左边，rectMinX-horizontalGapW 可能在 laneX 左侧，导致“短线长度为 0”
+                //   这里兜底：短线向右伸进卡片一点，保证视觉上“有连接”
+                let endX = n.rectMinX - horizontalGapW
                 context.beginPath()
                 context.move(to: n.nodeCenter)
                 context.addLine(to: CGPoint(x: endX, y: n.nodeCenter.y))
@@ -3408,15 +3426,26 @@ class EventListDrawViewMac: NSView {
     }
 
     private func indentWorld(for recordIndex: Int) -> CGFloat {
+        let perLevel = indentWorldPerLevel()
+        if perLevel <= 0.0001 { return 0 }
         let level = levelByRecordIndex[recordIndex] ?? 0
-        return CGFloat(level) * indentWorldPerLevel()
+        return CGFloat(level) * perLevel + laneToCardGapWorld()
     }
 
     private func contentWorldWidth() -> CGFloat {
         let viewportW = viewportScreenSize().width
         guard viewportW > 0 else { return viewportW }
         let maxLevel = levelByRecordIndex.values.max() ?? 0
-        return viewportW + CGFloat(maxLevel) * indentWorldPerLevel()
+        let perLevel = indentWorldPerLevel()
+        if perLevel <= 0.0001 { return viewportW }
+        return viewportW + CGFloat(maxLevel) * perLevel + laneToCardGapWorld()
+    }
+
+    private func laneToCardGapWorld() -> CGFloat {
+        let s = max(zoomScale, 0.0001)
+        if s >= 0.999 { return 0 }
+        let gapPx: CGFloat = 10
+        return gapPx / s
     }
     
     private func dayKey(from record: Record) -> String {
@@ -3936,15 +3965,14 @@ class EventListDrawViewMac: NSView {
         if zoomScale < 0.999, indentPerLevel > 0.0001 {
             context.saveGState()
             
-            let laneInsetPx: CGFloat = 10
             let horizontalGapPx: CGFloat = 4
             let nodeRadiusPx: CGFloat = 2.5
             let lineWidthPx: CGFloat = 1.0
             
-            let laneInsetW = laneInsetPx / max(zoomScale, 0.0001)
             let horizontalGapW = horizontalGapPx / max(zoomScale, 0.0001)
             let nodeRadiusW = nodeRadiusPx / max(zoomScale, 0.0001)
             let lineWidthW = lineWidthPx / max(zoomScale, 0.0001)
+            let minVisibleMarginW: CGFloat = 2 / max(zoomScale, 0.0001)
             
             context.setStrokeColor(NSColor.systemGray.withAlphaComponent(0.55).cgColor)
             context.setLineWidth(lineWidthW)
@@ -3975,7 +4003,8 @@ class EventListDrawViewMac: NSView {
             
             func laneX(for threadUUID: String) -> CGFloat? {
                 guard let lvl = levelByThreadUUID[threadUUID] else { return nil }
-                return drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel - laneInsetW
+                let raw = drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel
+                return max(drawingBounds.minX + minVisibleMarginW, raw)
             }
             
             var nodes: [ThreadNode] = []
@@ -4020,7 +4049,7 @@ class EventListDrawViewMac: NSView {
                     context.strokePath()
                 }
                 
-                let endX = max(n.laneX, n.rectMinX - horizontalGapW)
+                let endX = n.rectMinX - horizontalGapW
                 context.beginPath()
                 context.move(to: n.nodeCenter)
                 context.addLine(to: CGPoint(x: endX, y: n.nodeCenter.y))
