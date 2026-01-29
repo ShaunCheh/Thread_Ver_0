@@ -53,9 +53,22 @@ struct RecordList: View {
                 )
             },
             set: { cam in
+                let oldScale = storedCameraScale
+                let oldX = storedCameraOffsetX
+                let oldY = storedCameraOffsetY
                 storedCameraScale = Double(cam.scale)
                 storedCameraOffsetX = Double(cam.offset.x)
                 storedCameraOffsetY = Double(cam.offset.y)
+
+                // 证明用日志：当 camera 发生明显变化时记录（避免刷屏）
+                if abs(storedCameraScale - oldScale) > 0.0005
+                    || abs(storedCameraOffsetX - oldX) > 0.5
+                    || abs(storedCameraOffsetY - oldY) > 0.5
+                {
+                    Debugger.log(
+                        "📷 persistCamera(RecordList) | scale \(String(format: "%.4f", oldScale))→\(String(format: "%.4f", storedCameraScale)) | x \(String(format: "%.2f", oldX))→\(String(format: "%.2f", storedCameraOffsetX)) | y \(String(format: "%.2f", oldY))→\(String(format: "%.2f", storedCameraOffsetY))"
+                    )
+                }
             }
         )
     }

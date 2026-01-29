@@ -400,6 +400,11 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         set { applyCamera(newValue) }
     }
 
+    /// 方案A：当 viewport 尺寸未就绪（例如 bounds/width=0）时，外部 camera 不立即 apply，
+    /// 而是缓存，等待 layout 后再 apply 一次，避免 clampOffsetsToBounds() 把 offsetX 夹成 0 并回写持久化。
+    private var pendingExternalCamera: EventListCamera? = nil
+    private var isApplyingDeferredExternalCamera: Bool = false
+
     private var pinchStartScale: CGFloat = 1.0
     private var pinchStartOffset: CGPoint = .zero     // (x: contentOffsetX, y: contentOffset)
     private var pinchAnchorScreen: CGPoint = .zero
@@ -458,6 +463,29 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         zoomDisplayLink = nil
     }
 
+    private func isViewportReady() -> Bool {
+        let s = viewportScreenSize()
+        return s.width > 1 && s.height > 1
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+
+        // 缩放交互中不回放外部 camera，避免与 pinch 抢写
+        if isPinching { return }
+        if isApplyingDeferredExternalCamera { return }
+
+        guard isViewportReady(), let cam = pendingExternalCamera else { return }
+        pendingExternalCamera = nil
+
+        isApplyingDeferredExternalCamera = true
+        Debugger.log(
+            "📷 applyDeferredExternalCamera(iOS) | scale=\(String(format: "%.4f", cam.scale)) offset=(\(String(format: "%.2f", cam.offset.x)), \(String(format: "%.2f", cam.offset.y))) | customW=\(String(format: "%.1f", (customWidth ?? -1))) boundsW=\(String(format: "%.1f", bounds.width))"
+        )
+        setCameraFromExternal(cam, animated: false)
+        isApplyingDeferredExternalCamera = false
+    }
+
     private func viewportScreenSize() -> CGSize {
         CGSize(width: customWidth ?? bounds.width, height: customHeight ?? bounds.height)
     }
@@ -474,6 +502,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func clampOffsetsToBounds() {
+        let beforeX = contentOffsetX
+
         // Y：世界坐标滚动边界
         let maxOffsetY = max(0, calculateTotalHeight() - viewportWorldSize().height)
         if contentOffset > maxOffsetY { contentOffset = maxOffsetY }
@@ -483,13 +513,28 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         let viewportW = viewportScreenSize().width
         let viewportWorldW = viewportWorldSize().width
         let contentWorldW = viewportW
-        if contentWorldW >= viewportWorldW {
+        let branch: String
+        // 方案A：viewportW 未就绪时不要做 X clamp（否则会把 offsetX 夹成 0，污染持久化）
+        if viewportW <= 1 {
+            branch = "skipX(viewportNotReady)"
+        } else if contentWorldW >= viewportWorldW {
+            branch = "clamp"
             let minX: CGFloat = 0
             let maxX: CGFloat = contentWorldW - viewportWorldW
             contentOffsetX = max(minX, min(contentOffsetX, maxX))
         } else {
+            branch = "center"
             // 内容比视口窄：默认居中（严格几何缩放时留白也是世界的一部分）
             contentOffsetX = (contentWorldW - viewportWorldW) / 2
+        }
+
+        // 证明用日志：当视口 width 未就绪（0/极小）或 X 发生明显变化时输出
+        let boundsW = bounds.width
+        let customW = customWidth ?? -1
+        if viewportW <= 1 || abs(contentOffsetX - beforeX) >= 0.5 {
+            Debugger.log(
+                "📷 clampOffsetsToBounds(iOS) | branch=\(branch) | customW=\(String(format: "%.1f", customW)) boundsW=\(String(format: "%.1f", boundsW)) viewportW=\(String(format: "%.1f", viewportW)) worldW=\(String(format: "%.1f", viewportWorldW)) | scale=\(String(format: "%.4f", zoomScale)) | offsetX \(String(format: "%.2f", beforeX))→\(String(format: "%.2f", contentOffsetX))"
+            )
         }
     }
 
@@ -514,6 +559,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         clampOffsetsToBounds()
         pinnedTopIndices = computePinnedTopCandidates()
         pinnedBottomIndices = computePinnedBottomCandidates()
+        Debugger.log(
+            "📷 onCameraChanged(iOS) | source=pinch | scale=\(String(format: "%.4f", camera.scale)) offset=(\(String(format: "%.2f", camera.offset.x)), \(String(format: "%.2f", camera.offset.y))) | boundsW=\(String(format: "%.1f", bounds.width))"
+        )
         onCameraChanged?(camera)
         setNeedsDisplay()
     }
@@ -814,6 +862,17 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     func setCameraFromExternal(_ camera: EventListCamera, animated: Bool) {
         let targetScale = max(minZoomScale, min(maxZoomScale, camera.scale))
         let anchor = CGPoint(x: bounds.midX, y: bounds.midY)
+        // 方案A：viewport 未就绪时不 apply，不 clamp，不回写；等待 layoutSubviews() 回放
+        if !isViewportReady() {
+            pendingExternalCamera = camera
+            Debugger.log(
+                "📷 deferExternalCamera(iOS) | reason=viewportNotReady | input scale=\(String(format: "%.4f", camera.scale)) offset=(\(String(format: "%.2f", camera.offset.x)), \(String(format: "%.2f", camera.offset.y))) | targetScale=\(String(format: "%.4f", targetScale)) | customW=\(String(format: "%.1f", (customWidth ?? -1))) boundsW=\(String(format: "%.1f", bounds.width))"
+            )
+            return
+        }
+        Debugger.log(
+            "📷 setCameraFromExternal(iOS) | animated=\(animated) | input scale=\(String(format: "%.4f", camera.scale)) offset=(\(String(format: "%.2f", camera.offset.x)), \(String(format: "%.2f", camera.offset.y))) | targetScale=\(String(format: "%.4f", targetScale)) | customW=\(String(format: "%.1f", (customWidth ?? -1))) boundsW=\(String(format: "%.1f", bounds.width))"
+        )
         stopDeceleration()
         stopZoomAnimation()
         if animated {
@@ -835,19 +894,37 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             clampOffsetsToBounds()
             pinnedTopIndices = computePinnedTopCandidates()
             pinnedBottomIndices = computePinnedBottomCandidates()
+            Debugger.log(
+                "📷 onCameraChanged(iOS) | source=externalApply(non-animated) | scale=\(String(format: "%.4f", self.camera.scale)) offset=(\(String(format: "%.2f", self.camera.offset.x)), \(String(format: "%.2f", self.camera.offset.y))) | boundsW=\(String(format: "%.1f", bounds.width))"
+            )
             onCameraChanged?(self.camera)
             setNeedsDisplay()
         }
     }
 
     private func applyCamera(_ camera: EventListCamera) {
+        // 方案A：viewport 未就绪时不 apply，不 clamp，不回写；等待 layoutSubviews() 回放
+        if !isViewportReady() {
+            pendingExternalCamera = camera
+            Debugger.log(
+                "📷 deferApplyCamera(iOS) | reason=viewportNotReady | input scale=\(String(format: "%.4f", camera.scale)) offset=(\(String(format: "%.2f", camera.offset.x)), \(String(format: "%.2f", camera.offset.y))) | customW=\(String(format: "%.1f", (customWidth ?? -1))) boundsW=\(String(format: "%.1f", bounds.width))"
+            )
+            return
+        }
+
         let clampedScale = max(minZoomScale, min(maxZoomScale, camera.scale))
+        Debugger.log(
+            "📷 applyCamera(iOS) | input scale=\(String(format: "%.4f", camera.scale)) offset=(\(String(format: "%.2f", camera.offset.x)), \(String(format: "%.2f", camera.offset.y))) | clampedScale=\(String(format: "%.4f", clampedScale)) | customW=\(String(format: "%.1f", (customWidth ?? -1))) boundsW=\(String(format: "%.1f", bounds.width))"
+        )
         zoomScale = max(0.0001, clampedScale)
         contentOffsetX = camera.offset.x
         contentOffset = camera.offset.y
         clampOffsetsToBounds()
         pinnedTopIndices = computePinnedTopCandidates()
         pinnedBottomIndices = computePinnedBottomCandidates()
+        Debugger.log(
+            "📷 onCameraChanged(iOS) | source=applyCamera | scale=\(String(format: "%.4f", self.camera.scale)) offset=(\(String(format: "%.2f", self.camera.offset.x)), \(String(format: "%.2f", self.camera.offset.y))) | boundsW=\(String(format: "%.1f", bounds.width))"
+        )
         onCameraChanged?(self.camera)
         setNeedsDisplay()
     }
@@ -2468,18 +2545,15 @@ class EventListDrawViewMac: NSView {
     private var contentOffsetX: CGFloat = 0
     var onCameraChanged: ((EventListCamera) -> Void)? = nil
 
+    /// 方案A：当 viewport 尺寸未就绪（例如 bounds/width=0）时，外部 camera 不立即 apply，
+    /// 而是缓存，等待 layout 后再 apply 一次，避免 clampOffsetsToBounds() 把 offsetX 夹成 0 并回写持久化。
+    private var pendingExternalCamera: EventListCamera? = nil
+    private var isApplyingDeferredExternalCamera: Bool = false
+
     /// 相机（对外“单一真源”）
     var camera: EventListCamera {
         get { EventListCamera(scale: zoomScale, offset: CGPoint(x: contentOffsetX, y: contentOffset)) }
-        set {
-            let clampedScale = max(minZoomScale, min(maxZoomScale, newValue.scale))
-            zoomScale = max(0.0001, clampedScale)
-            contentOffsetX = newValue.offset.x
-            contentOffset = newValue.offset.y
-            clampOffsetsToBounds()
-            onCameraChanged?(self.camera)
-            needsDisplay = true
-        }
+        set { applyCamera(newValue) }
     }
 
     private var zoomTimer: Timer? = nil
@@ -2492,6 +2566,29 @@ class EventListDrawViewMac: NSView {
 
     private func viewportScreenSize() -> CGSize {
         CGSize(width: customWidth ?? bounds.width, height: customHeight ?? bounds.height)
+    }
+
+    private func isViewportReady() -> Bool {
+        let s = viewportScreenSize()
+        return s.width > 1 && s.height > 1
+    }
+
+    override func layout() {
+        super.layout()
+
+        // magnify 交互中不回放外部 camera，避免抢写
+        if isMagnifying { return }
+        if isApplyingDeferredExternalCamera { return }
+
+        guard isViewportReady(), let cam = pendingExternalCamera else { return }
+        pendingExternalCamera = nil
+
+        isApplyingDeferredExternalCamera = true
+        Debugger.log(
+            "📷 applyDeferredExternalCamera(macOS) | scale=\(String(format: "%.4f", cam.scale)) offset=(\(String(format: "%.2f", cam.offset.x)), \(String(format: "%.2f", cam.offset.y))) | customW=\(String(format: "%.1f", (customWidth ?? -1))) boundsW=\(String(format: "%.1f", bounds.width))"
+        )
+        setCameraFromExternal(cam, animated: false)
+        isApplyingDeferredExternalCamera = false
     }
 
     private func viewportWorldSize() -> CGSize {
@@ -2513,6 +2610,10 @@ class EventListDrawViewMac: NSView {
         let viewportW = viewportScreenSize().width
         let viewportWorldW = viewportWorldSize().width
         let contentWorldW = viewportW
+        // 方案A：viewportW 未就绪时不要做 X clamp（否则会把 offsetX 夹成 0，污染持久化）
+        if viewportW <= 1 {
+            return
+        }
         if contentWorldW >= viewportWorldW {
             let minX: CGFloat = 0
             let maxX: CGFloat = contentWorldW - viewportWorldW
@@ -2554,6 +2655,14 @@ class EventListDrawViewMac: NSView {
     func setCameraFromExternal(_ camera: EventListCamera, animated: Bool) {
         let targetScale = max(minZoomScale, min(maxZoomScale, camera.scale))
         let anchor = CGPoint(x: bounds.midX, y: bounds.midY)
+        // 方案A：viewport 未就绪时不 apply，不 clamp，不回写；等待 layout() 回放
+        if !isViewportReady() {
+            pendingExternalCamera = camera
+            Debugger.log(
+                "📷 deferExternalCamera(macOS) | reason=viewportNotReady | input scale=\(String(format: "%.4f", camera.scale)) offset=(\(String(format: "%.2f", camera.offset.x)), \(String(format: "%.2f", camera.offset.y))) | targetScale=\(String(format: "%.4f", targetScale)) | customW=\(String(format: "%.1f", (customWidth ?? -1))) boundsW=\(String(format: "%.1f", bounds.width))"
+            )
+            return
+        }
         stopZoomTimer()
         if animated {
             // 仅对 scale 做动画；offset 直接采用外部值（避免不同锚点重算 offset 造成抖动）
@@ -2575,6 +2684,25 @@ class EventListDrawViewMac: NSView {
             onCameraChanged?(self.camera)
             needsDisplay = true
         }
+    }
+
+    private func applyCamera(_ camera: EventListCamera) {
+        // 方案A：viewport 未就绪时不 apply，不 clamp，不回写；等待 layout() 回放
+        if !isViewportReady() {
+            pendingExternalCamera = camera
+            Debugger.log(
+                "📷 deferApplyCamera(macOS) | reason=viewportNotReady | input scale=\(String(format: "%.4f", camera.scale)) offset=(\(String(format: "%.2f", camera.offset.x)), \(String(format: "%.2f", camera.offset.y))) | customW=\(String(format: "%.1f", (customWidth ?? -1))) boundsW=\(String(format: "%.1f", bounds.width))"
+            )
+            return
+        }
+
+        let clampedScale = max(minZoomScale, min(maxZoomScale, camera.scale))
+        zoomScale = max(0.0001, clampedScale)
+        contentOffsetX = camera.offset.x
+        contentOffset = camera.offset.y
+        clampOffsetsToBounds()
+        onCameraChanged?(self.camera)
+        needsDisplay = true
     }
 
     private func startZoomBounceIfNeeded(anchorScreen: CGPoint) {
