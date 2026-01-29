@@ -2355,6 +2355,19 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             context.setLineCap(.round)
             context.setLineJoin(.round)
             
+            // 竖向泳道主干线：贯穿整个内容高度（在视口内呈现为“贯穿上下”）
+            // - 以 thread 的 level 对应泳道为准
+            // - 不再只连接相邻节点（避免出现“只画一段”的视觉）
+            let lanePairs = levelByThreadUUID
+                .sorted { $0.value < $1.value } // 按 level 从左到右
+            for (uuid, _) in lanePairs {
+                guard let lx = laneX(for: uuid) else { continue }
+                context.beginPath()
+                context.move(to: CGPoint(x: lx, y: 0))
+                context.addLine(to: CGPoint(x: lx, y: cachedTotalHeight))
+                context.strokePath()
+            }
+            
             struct ThreadNode {
                 let recordIndex: Int
                 let threadUUID: String
@@ -2482,31 +2495,15 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 }
             }
             
-            // 连接顺序：按屏幕从上到下（y 从小到大）连接同一 thread 的相邻节点
+            // 节点与横向短线：仅负责把该行卡片“挂”到泳道上
             nodes.sort { $0.nodeCenter.y < $1.nodeCenter.y }
-            
-            var lastYByThread: [String: CGFloat] = [:]
-            lastYByThread.reserveCapacity(32)
-            
             for n in nodes {
-                if let lastY = lastYByThread[n.threadUUID] {
-                    context.beginPath()
-                    context.move(to: CGPoint(x: n.laneX, y: lastY))
-                    context.addLine(to: CGPoint(x: n.laneX, y: n.nodeCenter.y))
-                    context.strokePath()
-                }
-                
                 // 横向短线：从泳道到卡片
-                // - 通常连到卡片左侧外一点（不压边框）
-                // - 但当 level=0 时卡片几乎贴左边，rectMinX-horizontalGapW 可能在 laneX 左侧，导致“短线长度为 0”
-                //   这里兜底：短线向右伸进卡片一点，保证视觉上“有连接”
                 let endX = n.rectMinX - horizontalGapW
                 context.beginPath()
                 context.move(to: n.nodeCenter)
                 context.addLine(to: CGPoint(x: endX, y: n.nodeCenter.y))
                 context.strokePath()
-                
-                lastYByThread[n.threadUUID] = n.nodeCenter.y
             }
             
             // 节点圆点（泳道上的“左侧圆点”）
@@ -3979,6 +3976,17 @@ class EventListDrawViewMac: NSView {
             context.setLineCap(.round)
             context.setLineJoin(.round)
             
+            // 竖向泳道主干线：贯穿整个内容高度（在视口内呈现为“贯穿上下”）
+            let lanePairs = levelByThreadUUID
+                .sorted { $0.value < $1.value }
+            for (uuid, _) in lanePairs {
+                guard let lx = laneX(for: uuid) else { continue }
+                context.beginPath()
+                context.move(to: CGPoint(x: lx, y: 0))
+                context.addLine(to: CGPoint(x: lx, y: cachedTotalHeight))
+                context.strokePath()
+            }
+            
             struct ThreadNode {
                 let threadUUID: String
                 let laneX: CGFloat
@@ -4037,25 +4045,12 @@ class EventListDrawViewMac: NSView {
             }
             
             nodes.sort { $0.nodeCenter.y < $1.nodeCenter.y }
-            
-            var lastYByThread: [String: CGFloat] = [:]
-            lastYByThread.reserveCapacity(32)
-            
             for n in nodes {
-                if let lastY = lastYByThread[n.threadUUID] {
-                    context.beginPath()
-                    context.move(to: CGPoint(x: n.laneX, y: lastY))
-                    context.addLine(to: CGPoint(x: n.laneX, y: n.nodeCenter.y))
-                    context.strokePath()
-                }
-                
                 let endX = n.rectMinX - horizontalGapW
                 context.beginPath()
                 context.move(to: n.nodeCenter)
                 context.addLine(to: CGPoint(x: endX, y: n.nodeCenter.y))
                 context.strokePath()
-                
-                lastYByThread[n.threadUUID] = n.nodeCenter.y
             }
             
             context.setFillColor(NSColor.systemGray.withAlphaComponent(0.7).cgColor)
