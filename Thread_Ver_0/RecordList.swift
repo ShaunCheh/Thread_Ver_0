@@ -11,8 +11,13 @@ import SwiftUI
 struct RecordList: View {
     @ObservedObject var config = Config.shared
 
-    /// EventList 缩放持久化（10%~200% 由底层回弹约束）
-    @AppStorage("eventlist_zoom_scale") private var storedEventListZoomScale: Double = 1.0
+    /// EventList Camera 持久化（单一真源）
+    /// - 旧键兼容：eventlist_zoom_scale
+    @AppStorage("eventlist_camera_scale") private var storedCameraScale: Double = 1.0
+    @AppStorage("eventlist_camera_offset_x") private var storedCameraOffsetX: Double = 0.0
+    @AppStorage("eventlist_camera_offset_y") private var storedCameraOffsetY: Double = 0.0
+    @AppStorage("eventlist_zoom_scale") private var legacyZoomScale: Double = 1.0
+    @AppStorage("eventlist_camera_migrated") private var cameraMigrated: Bool = false
     
     @State private var records: [Record] = []
     @State private var threads: [Thread] = []
@@ -39,10 +44,19 @@ struct RecordList: View {
         }
     }
 
-    private var eventListZoomScaleBinding: Binding<CGFloat> {
-        Binding<CGFloat>(
-            get: { CGFloat(storedEventListZoomScale) },
-            set: { storedEventListZoomScale = Double($0) }
+    private var eventListCameraBinding: Binding<EventListCamera> {
+        Binding<EventListCamera>(
+            get: {
+                EventListCamera(
+                    scale: CGFloat(storedCameraScale),
+                    offset: CGPoint(x: storedCameraOffsetX, y: storedCameraOffsetY)
+                )
+            },
+            set: { cam in
+                storedCameraScale = Double(cam.scale)
+                storedCameraOffsetX = Double(cam.offset.x)
+                storedCameraOffsetY = Double(cam.offset.y)
+            }
         )
     }
     
@@ -137,26 +151,28 @@ struct RecordList: View {
                             records: filteredRecords,
                             height: availableHeight,
                             scrollMultiplier: 1.0, // iOS: 触摸手势，1:1 响应
-                            zoomScale: eventListZoomScaleBinding
+                            camera: eventListCameraBinding
                         )
                         #elseif os(macOS)
                         EventList(
                             records: filteredRecords,
                             height: availableHeight,
                             scrollMultiplier: 10.0, // macOS: 触摸板/滚轮，10倍放大
-                            zoomScale: eventListZoomScaleBinding
+                            camera: eventListCameraBinding
                         )
                         #endif
                         
                         // 缩放 HUD：百分比 + 复位
                         HStack(spacing: 10) {
-                            Text("\(Int((storedEventListZoomScale * 100).rounded()))%")
+                            Text("\(Int((storedCameraScale * 100).rounded()))%")
                                 .font(.caption)
                                 .monospacedDigit()
                                 .foregroundColor(.secondary)
                             
                             Button("复位") {
-                                storedEventListZoomScale = 1.0
+                                storedCameraScale = 1.0
+                                storedCameraOffsetX = 0.0
+                                storedCameraOffsetY = 0.0
                             }
                             .font(.caption)
                             .buttonStyle(.bordered)
@@ -170,6 +186,14 @@ struct RecordList: View {
         }
         .onAppear {
             Debugger.log("📋 RecordList视图出现")
+
+            // 旧缩放键迁移到 Camera（只迁移一次）
+            if !cameraMigrated {
+                storedCameraScale = legacyZoomScale
+                storedCameraOffsetX = 0.0
+                storedCameraOffsetY = 0.0
+                cameraMigrated = true
+            }
             
             // 检查文件夹中的 defaultStore1.txt
             checkFolderFile()
