@@ -4,16 +4,20 @@ struct Thread: Codable, Identifiable {
     let uuid: String
     let title: String
     let createdAt: String
+    /// 父 Thread（用于构建树结构层级）。nil 表示根节点。
+    /// 兼容旧数据：旧 Threads.json 不包含该字段时将自动解码为 nil。
+    let parentUUID: String?
     
     var id: String { uuid }
 }
 
 // MARK: - Convenience Initializers
 extension Thread {
-    init(title: String, date: Date = Date()) {
+    init(title: String, parentUUID: String? = nil, date: Date = Date()) {
         self.uuid = UUID().uuidString
         self.title = title
         self.createdAt = ThreadFormatters.storageFormatter.string(from: date)
+        self.parentUUID = parentUUID
     }
     
     var createdDate: Date? {
@@ -186,8 +190,8 @@ enum ThreadStore {
     }
     
     /// 创建并保存 Thread
-    static func createThread(title: String, date: Date = Date()) -> Result<Thread, ThreadStoreError> {
-        let newThread = Thread(title: title, date: date)
+    static func createThread(title: String, parentUUID: String? = nil, date: Date = Date()) -> Result<Thread, ThreadStoreError> {
+        let newThread = Thread(title: title, parentUUID: parentUUID, date: date)
         switch append(thread: newThread) {
         case .success:
             return .success(newThread)

@@ -162,6 +162,7 @@ struct RecordList: View {
                         #if os(iOS)
                         EventList(
                             records: filteredRecords,
+                            threads: threads,
                             height: availableHeight,
                             scrollMultiplier: 1.0, // iOS: 触摸手势，1:1 响应
                             camera: eventListCameraBinding
@@ -169,6 +170,7 @@ struct RecordList: View {
                         #elseif os(macOS)
                         EventList(
                             records: filteredRecords,
+                            threads: threads,
                             height: availableHeight,
                             scrollMultiplier: 10.0, // macOS: 触摸板/滚轮，10倍放大
                             camera: eventListCameraBinding

@@ -27,6 +27,8 @@ struct EventListCamera: Equatable {
 /// 使用 ViewRepresentable 包装原生视图，一次性绘制所有 EventEntity
 struct EventList: View {
     let records: [Record]
+    /// Thread 树（用于按层级缩进；若为空则所有记录视为 level=0）
+    let threads: [Thread]
     let width: CGFloat?                   // 可选的宽度设置
     let height: CGFloat?                  // 可选的高度设置
     let showBorder: Bool                  // 是否显示边界
@@ -46,8 +48,9 @@ struct EventList: View {
     ///   - showBorder: 是否显示边界，默认为 true
     ///   - scrollMultiplier: 滚动倍数，默认为 1.0（1单位输入 = 1单位滚动）
     ///   - camera: 相机状态（默认 scale=1, offset=0）；可用 @AppStorage 持久化
-    init(records: [Record], width: CGFloat? = nil, height: CGFloat? = nil, showBorder: Bool = true, scrollMultiplier: CGFloat = 1.0, camera: Binding<EventListCamera> = .constant(.default)) {
+    init(records: [Record], threads: [Thread] = [], width: CGFloat? = nil, height: CGFloat? = nil, showBorder: Bool = true, scrollMultiplier: CGFloat = 1.0, camera: Binding<EventListCamera> = .constant(.default)) {
         self.records = records
+        self.threads = threads
         self.width = width
         self.height = height
         self.showBorder = showBorder
@@ -59,6 +62,7 @@ struct EventList: View {
         #if os(iOS)
         EventListViewiOS(
             records: records,
+            threads: threads,
             width: width,
             height: height,
             showBorder: showBorder,
@@ -93,7 +97,7 @@ struct EventList: View {
             }
         }
         #elseif os(macOS)
-        EventListViewMacOS(records: records, width: width, height: height ?? 500, showBorder: showBorder, scrollMultiplier: scrollMultiplier, camera: $camera)
+        EventListViewMacOS(records: records, threads: threads, width: width, height: height ?? 500, showBorder: showBorder, scrollMultiplier: scrollMultiplier, camera: $camera)
             .onAppear {
                 Debugger.log("📋 EventList显示(macOS)，记录数: \(records.count)")
                 Debugger.log("📋 宽度: \(width.map { "\($0)" } ?? "自动")")
@@ -116,6 +120,7 @@ struct EventList: View {
 /// 文件路径：Thread_Ver_0/EventList.swift
 struct EventListViewiOS: UIViewRepresentable {
     let records: [Record]
+    let threads: [Thread]
     let width: CGFloat?
     let height: CGFloat?
     let showBorder: Bool
@@ -140,6 +145,7 @@ struct EventListViewiOS: UIViewRepresentable {
     func makeUIView(context: Context) -> EventListDrawView {
         let view = EventListDrawView()
         view.records = records
+        view.threads = threads
         view.customWidth = width
         view.customHeight = height
         view.showBorder = showBorder
@@ -175,6 +181,7 @@ struct EventListViewiOS: UIViewRepresentable {
     
     func updateUIView(_ uiView: EventListDrawView, context: Context) {
         uiView.records = records
+        uiView.threads = threads
         uiView.customWidth = width
         uiView.customHeight = height
         uiView.showBorder = showBorder
@@ -196,8 +203,8 @@ struct EventListViewiOS: UIViewRepresentable {
         }
 
         // SwiftUI -> 原生视图：外部复位/持久化恢复时应用 Camera
-        // 交互中不下发（避免与 pinch 抢写导致“缩放突然停住/抖动”）
-        if !uiView.isPinching && uiView.camera != camera {
+        // 交互中不下发（避免与 pinch/平移 抢写导致“缩放突然停住/抖动”）
+        if !uiView.isPinching && !uiView.isPanning && uiView.camera != camera {
             context.coordinator.isApplyingFromSwiftUI = true
             uiView.setCameraFromExternal(camera, animated: false)
             context.coordinator.isApplyingFromSwiftUI = false
@@ -290,8 +297,8 @@ class ScrollResponder: TouchResponder {
     func handleMove(touch: UITouch, in view: UIView) {
         guard let scrollView = scrollView else { return }
 
-        // 缩放手势进行中：禁止滚动，但同步位置信息避免抬手后跳变
-        if scrollView.isPinching {
+        // 缩放/双指平移手势进行中：禁止滚动，但同步位置信息避免抬手后跳变
+        if scrollView.isPinching || scrollView.isPanning {
             synchronizePosition(with: touch, in: view)
             return
         }
@@ -345,8 +352,8 @@ class ScrollResponder: TouchResponder {
     }
 
     func handleEnd(touch: UITouch) {
-        // 缩放手势期间不启动惯性
-        if scrollView?.isPinching == true { return }
+        // 缩放/双指平移手势期间不启动惯性
+        if scrollView?.isPinching == true || scrollView?.isPanning == true { return }
         // 根据最近采样估算抬手瞬间速度，交由视图在合适时机启动惯性
         let v0 = estimateReleaseVelocity()
         scrollView?.pendingInertiaVelocity = v0
@@ -390,8 +397,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     private let minZoomScale: CGFloat = 0.10
     private let maxZoomScale: CGFloat = 2.00
     fileprivate private(set) var isPinching: Bool = false
+    fileprivate private(set) var isPanning: Bool = false
 
-    /// 水平世界偏移（允许随捏合锚点变化；不提供水平滚动输入）
+    /// 水平世界偏移（允许随捏合锚点变化；B1：支持双指平移）
     private var contentOffsetX: CGFloat = 0
 
     /// 相机（对外“单一真源”）
@@ -418,8 +426,25 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     private var zoomAnimAnchorScreen: CGPoint = .zero
     private var zoomAnimAnchorWorld: CGPoint = .zero
 
+    // MARK: - Horizontal bounce (iOS)
+    private var offsetXDisplayLink: CADisplayLink? = nil
+    private var offsetXAnimStartTime: CFTimeInterval = 0
+    private let offsetXAnimDuration: CFTimeInterval = 0.28
+    private var offsetXAnimFrom: CGFloat = 0
+    private var offsetXAnimTo: CGFloat = 0
+
     private lazy var pinchRecognizer: UIPinchGestureRecognizer = {
         let r = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        r.cancelsTouchesInView = true
+        r.delegate = self
+        return r
+    }()
+
+    private var panStartOffset: CGPoint = .zero
+    private lazy var twoFingerPanRecognizer: UIPanGestureRecognizer = {
+        let r = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerPan(_:)))
+        r.minimumNumberOfTouches = 2
+        r.maximumNumberOfTouches = 2
         r.cancelsTouchesInView = true
         r.delegate = self
         return r
@@ -437,6 +462,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
 
     private func commonInit() {
         addGestureRecognizer(pinchRecognizer)
+        addGestureRecognizer(twoFingerPanRecognizer)
+        // pinch 优先：当用户确实在缩放时，不让 pan 抢走手势
+        twoFingerPanRecognizer.require(toFail: pinchRecognizer)
     }
 
     // MARK: - Inertia (iOS)
@@ -461,6 +489,11 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     private func stopZoomAnimation() {
         zoomDisplayLink?.invalidate()
         zoomDisplayLink = nil
+    }
+
+    private func stopOffsetXAnimation() {
+        offsetXDisplayLink?.invalidate()
+        offsetXDisplayLink = nil
     }
 
     private func isViewportReady() -> Bool {
@@ -509,23 +542,19 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         if contentOffset > maxOffsetY { contentOffset = maxOffsetY }
         if contentOffset < 0 { contentOffset = 0 }
 
-        // X：仅用于缩放锚点保持；不开放水平滚动。内容世界宽度固定为 scale=1 的视口宽
+        // X：水平画板（允许随缩放/双指平移变化）。左对齐语义：最小 X 固定为 0
         let viewportW = viewportScreenSize().width
         let viewportWorldW = viewportWorldSize().width
-        let contentWorldW = viewportW
+        let contentWorldW = contentWorldWidth()
         let branch: String
         // 方案A：viewportW 未就绪时不要做 X clamp（否则会把 offsetX 夹成 0，污染持久化）
         if viewportW <= 1 {
             branch = "skipX(viewportNotReady)"
-        } else if contentWorldW >= viewportWorldW {
-            branch = "clamp"
-            let minX: CGFloat = 0
-            let maxX: CGFloat = contentWorldW - viewportWorldW
-            contentOffsetX = max(minX, min(contentOffsetX, maxX))
         } else {
-            branch = "center"
-            // 内容比视口窄：默认居中（严格几何缩放时留白也是世界的一部分）
-            contentOffsetX = (contentWorldW - viewportWorldW) / 2
+            branch = "clampLeft"
+            let minX: CGFloat = 0
+            let maxX: CGFloat = max(0, contentWorldW - viewportWorldW)
+            contentOffsetX = max(minX, min(contentOffsetX, maxX))
         }
 
         // 证明用日志：当视口 width 未就绪（0/极小）或 X 发生明显变化时输出
@@ -559,6 +588,18 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         clampOffsetsToBounds()
         pinnedTopIndices = computePinnedTopCandidates()
         pinnedBottomIndices = computePinnedBottomCandidates()
+
+        // 诊断：缩放时为何“没有缩进”
+        // - indentWorldPerLevel() 是 world 单位；乘以 zoomScale 得到屏幕像素语义下的每级缩进 px
+        let bucket = Int((zoomScale * 100).rounded())
+        if lastIndentRuntimeBucket != bucket {
+            lastIndentRuntimeBucket = bucket
+            let maxLevel = levelByRecordIndex.values.max() ?? 0
+            let indentWorld = indentWorldPerLevel()
+            let indentPx = indentWorld * zoomScale
+            Debugger.log("🧵 IndentRuntime(iOS) | scale=\(String(format: "%.4f", zoomScale)) bucket=\(bucket)% | indentPxPerLevel=\(String(format: "%.2f", indentPx)) | maxLevel=\(maxLevel)")
+        }
+
         Debugger.log(
             "📷 onCameraChanged(iOS) | source=pinch | scale=\(String(format: "%.4f", camera.scale)) offset=(\(String(format: "%.2f", camera.offset.x)), \(String(format: "%.2f", camera.offset.y))) | boundsW=\(String(format: "%.1f", bounds.width))"
         )
@@ -612,6 +653,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         case .began:
             stopDeceleration()
             stopZoomAnimation()
+            stopOffsetXAnimation()
             isPinching = true
             pinchStartScale = zoomScale
             pinchStartOffset = CGPoint(x: contentOffsetX, y: contentOffset)
@@ -633,10 +675,129 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
+    // MARK: - Two-finger pan (iOS) + horizontal rubber band
+    private func offsetXBounds() -> (minX: CGFloat, maxX: CGFloat) {
+        let viewportW = viewportScreenSize().width
+        let viewportWorldW = viewportWorldSize().width
+        let contentW = contentWorldWidth()
+        let maxX = max(0, contentW - viewportWorldW)
+        // 左对齐语义：minX 固定为 0
+        return (0, maxX)
+    }
+
+    private func rubberBandOffset(_ raw: CGFloat, min: CGFloat, max: CGFloat) -> CGFloat {
+        if raw < min {
+            let excess = min - raw
+            let rubber = excess / (1 + excess * 0.35)
+            return min - rubber
+        }
+        if raw > max {
+            let excess = raw - max
+            let rubber = excess / (1 + excess * 0.35)
+            return max + rubber
+        }
+        return raw
+    }
+
+    private func clampedOffsetX(_ x: CGFloat) -> CGFloat {
+        let b = offsetXBounds()
+        return max(b.minX, min(x, b.maxX))
+    }
+
+    private func startOffsetXBounceIfNeeded() {
+        // 仅处理 X 回弹（Y 仍沿用列表滚动 clamp）
+        let target = clampedOffsetX(contentOffsetX)
+        guard abs(target - contentOffsetX) > 0.2 else { return }
+
+        stopOffsetXAnimation()
+        offsetXAnimStartTime = CACurrentMediaTime()
+        offsetXAnimFrom = contentOffsetX
+        offsetXAnimTo = target
+
+        let link = CADisplayLink(target: self, selector: #selector(stepOffsetXBounce(_:)))
+        link.add(to: .main, forMode: .common)
+        offsetXDisplayLink = link
+    }
+
+    @objc private func stepOffsetXBounce(_ link: CADisplayLink) {
+        let now = CACurrentMediaTime()
+        let elapsed = max(0, now - offsetXAnimStartTime)
+        let t = max(0, min(1, elapsed / offsetXAnimDuration))
+
+        // 临界阻尼弹簧（与缩放回弹一致的手感）
+        let zeta: CGFloat = 0.82
+        let omega0: CGFloat = 14.0
+        let wd = omega0 * sqrt(max(0.0001, 1 - zeta * zeta))
+        let tt = CGFloat(elapsed)
+        let expTerm = exp(-zeta * omega0 * tt)
+        let c = cos(wd * tt)
+        let s = sin(wd * tt)
+        let inv = zeta / sqrt(max(0.0001, 1 - zeta * zeta))
+        let step = 1 - expTerm * (c + inv * s)
+
+        contentOffsetX = offsetXAnimFrom + (offsetXAnimTo - offsetXAnimFrom) * step
+        setNeedsDisplay()
+
+        if t >= 1 {
+            stopOffsetXAnimation()
+            contentOffsetX = offsetXAnimTo
+            Debugger.log(
+                "📷 onCameraChanged(iOS) | source=panBounceX | scale=\(String(format: "%.4f", camera.scale)) offset=(\(String(format: "%.2f", camera.offset.x)), \(String(format: "%.2f", camera.offset.y))) | boundsW=\(String(format: "%.1f", bounds.width))"
+            )
+            onCameraChanged?(camera)
+            setNeedsDisplay()
+        }
+    }
+
+    @objc private func handleTwoFingerPan(_ r: UIPanGestureRecognizer) {
+        // 缩放进行中：不允许同时平移
+        if isPinching { return }
+
+        switch r.state {
+        case .began:
+            stopDeceleration()
+            stopZoomAnimation()
+            stopOffsetXAnimation()
+            isPanning = true
+            panStartOffset = CGPoint(x: contentOffsetX, y: contentOffset)
+
+            // 平移时同样禁止单指滚动响应者继续推进
+            touchResponders.removeAll()
+            latestTouchPositions.removeAll()
+
+        case .changed:
+            let translation = r.translation(in: self)
+            let s = max(zoomScale, 0.0001)
+            let rawX = panStartOffset.x - translation.x / s
+            let rawY = panStartOffset.y - translation.y / s
+
+            let b = offsetXBounds()
+            contentOffsetX = rubberBandOffset(rawX, min: b.minX, max: b.maxX)
+            contentOffset = rawY // y 通过 didSet clamp
+            setNeedsDisplay()
+
+        case .ended, .cancelled, .failed:
+            isPanning = false
+            startOffsetXBounceIfNeeded()
+            Debugger.log(
+                "📷 onCameraChanged(iOS) | source=panEnd | scale=\(String(format: "%.4f", camera.scale)) offset=(\(String(format: "%.2f", camera.offset.x)), \(String(format: "%.2f", camera.offset.y))) | boundsW=\(String(format: "%.1f", bounds.width))"
+            )
+            onCameraChanged?(camera)
+            setNeedsDisplay()
+
+        default:
+            break
+        }
+    }
+
     // MARK: - UIGestureRecognizerDelegate
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         // 正在连线/圆圈交互时，禁止进入 pinch（避免状态冲突）
         if gestureRecognizer === pinchRecognizer {
+            if linkingState != nil { return false }
+            if touchResponders.values.contains(where: { $0 is CircleResponder }) { return false }
+        }
+        if gestureRecognizer === twoFingerPanRecognizer {
             if linkingState != nil { return false }
             if touchResponders.values.contains(where: { $0 is CircleResponder }) { return false }
         }
@@ -714,9 +875,37 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
 
     /// 记录所有活动触点的最新位置（用于红圈模式下的浅蓝高亮）
     private var latestTouchPositions: [UITouch: CGPoint] = [:]
+
+    // MARK: - Thread hierarchy / indentation (iOS)
+    /// Thread 列表（用于按“最近更新的靠左”进行缩进；若为空则所有记录视为 level=0）
+    var threads: [Thread] = [] {
+        didSet {
+            rebuildThreadLevelsCache()
+            rebuildRecordLevelsCache()
+            setNeedsDisplay()
+        }
+    }
+
+    /// 缩进参数：在最小缩放时，每级缩进的屏幕像素（px）
+    private let maxIndentPxPerLevelAtMinScale: CGFloat = 50
+
+    /// Thread 最新活动时间（用于“最近更新的靠左”）
+    /// - 取值规则：max(该 thread 关联的 record.time, thread.createdAt)
+    /// - 时间字符串格式均为 yyyyMMdd_HHmmss，按字典序可比较新旧
+    private var lastActivityByThreadUUID: [String: String] = [:]
+    private var levelByThreadUUID: [String: Int] = [:]
+    /// records 索引 -> level（用于绘制/命中）
+    private var levelByRecordIndex: [Int: Int] = [:]
+    /// 避免刷屏：仅当缩进诊断信息变化时输出
+    private var lastIndentDiagnostics: (threads: Int, anyParent: Bool, records: Int, recordsWithRefs: Int, maxLevel: Int)? = nil
+    /// pinch 过程中用于诊断：按 scale bucket 降采样
+    private var lastIndentRuntimeBucket: Int? = nil
+
     var records: [Record] = [] {
         didSet {
             rebuildDisplayModel()
+            rebuildThreadLevelsCache()
+            rebuildRecordLevelsCache()
             updateContentSize()
         }
     }
@@ -777,6 +966,104 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         }
         cachedTotalHeight = y + edgePadding
     }
+
+    /// 根据“最近更新的 Thread 靠左”计算 level：
+    /// - level=0 最靠左（最新活跃）
+    /// - 无层级上限：thread 越多越往右（通过画板水平平移查看）
+    private func rebuildThreadLevelsCache() {
+        lastActivityByThreadUUID.removeAll(keepingCapacity: true)
+        levelByThreadUUID.removeAll(keepingCapacity: true)
+
+        // 1) 先用 thread.createdAt 作为兜底活动时间
+        for t in threads {
+            lastActivityByThreadUUID[t.uuid] = t.createdAt
+        }
+
+        // 2) 用 records 的最新 time 覆盖（字典序可比较新旧）
+        for r in records {
+            guard let refs = r.threadRefs, !refs.isEmpty else { continue }
+            for uuid in refs {
+                let current = lastActivityByThreadUUID[uuid]
+                if current == nil || r.time > (current ?? "") {
+                    lastActivityByThreadUUID[uuid] = r.time
+                }
+            }
+        }
+
+        // 3) 排序：最近更新靠左（desc）
+        let sorted = threads.sorted { a, b in
+            let ta = lastActivityByThreadUUID[a.uuid] ?? a.createdAt
+            let tb = lastActivityByThreadUUID[b.uuid] ?? b.createdAt
+            if ta != tb { return ta > tb }
+            if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
+            return a.title < b.title
+        }
+
+        for (idx, t) in sorted.enumerated() {
+            levelByThreadUUID[t.uuid] = idx
+        }
+    }
+
+    private func rebuildRecordLevelsCache() {
+        // level 依赖 records（最近活动排序），这里兜底确保最新
+        rebuildThreadLevelsCache()
+
+        levelByRecordIndex.removeAll(keepingCapacity: true)
+        guard !records.isEmpty else { return }
+
+        var recordsWithRefs = 0
+        for (i, r) in records.enumerated() {
+            let level: Int = {
+                guard let refs = r.threadRefs, !refs.isEmpty else { return 0 }
+                recordsWithRefs += 1
+                return refs.compactMap { levelByThreadUUID[$0] }.max() ?? 0
+            }()
+            levelByRecordIndex[i] = level
+        }
+
+        // 诊断：为什么“缩小后没有缩进”
+        let anyParent = threads.contains(where: { $0.parentUUID != nil })
+        let maxLevel = levelByRecordIndex.values.max() ?? 0
+        let diag = (threads: threads.count, anyParent: anyParent, records: records.count, recordsWithRefs: recordsWithRefs, maxLevel: maxLevel)
+        if lastIndentDiagnostics == nil
+            || lastIndentDiagnostics?.threads != diag.threads
+            || lastIndentDiagnostics?.anyParent != diag.anyParent
+            || lastIndentDiagnostics?.records != diag.records
+            || lastIndentDiagnostics?.recordsWithRefs != diag.recordsWithRefs
+            || lastIndentDiagnostics?.maxLevel != diag.maxLevel
+        {
+            lastIndentDiagnostics = diag
+            Debugger.log("🧵 IndentDiag(iOS) | threads=\(diag.threads) anyParent=\(diag.anyParent) | records=\(diag.records) recordsWithThreadRefs=\(diag.recordsWithRefs) | maxLevel=\(diag.maxLevel)")
+            // 采样前几条（避免刷屏）
+            for i in 0..<min(5, records.count) {
+                let refs = records[i].threadRefs ?? []
+                let lvl = levelByRecordIndex[i] ?? 0
+                Debugger.log("🧵 IndentSample(iOS) | record[\(i)] refs=\(refs) -> level=\(lvl)")
+            }
+        }
+    }
+
+    private func indentWorldPerLevel() -> CGFloat {
+        // 仅在缩小（scale<1）时引入缩进；缩小越多缩进越大
+        let s = max(zoomScale, 0.0001)
+        if s >= 0.999 { return 0 }
+        let denom = max(0.0001, 1 - minZoomScale)
+        let t = max(0, min(1, (1 - s) / denom)) // 0..1
+        let indentPx = maxIndentPxPerLevelAtMinScale * t
+        return indentPx / s  // 屏幕像素语义 -> 世界单位
+    }
+
+    private func indentWorld(for recordIndex: Int) -> CGFloat {
+        let level = levelByRecordIndex[recordIndex] ?? 0
+        return CGFloat(level) * indentWorldPerLevel()
+    }
+
+    private func contentWorldWidth() -> CGFloat {
+        let viewportW = viewportScreenSize().width
+        guard viewportW > 0 else { return viewportW }
+        let maxLevel = levelByRecordIndex.values.max() ?? 0
+        return viewportW + CGFloat(maxLevel) * indentWorldPerLevel()
+    }
     
     /// 根据 records 原始索引计算其“内容区”中的 rect（非 pinned 情况）
     private func contentRectForRecordIndex(_ recordIndex: Int, in drawingBounds: CGRect, offset: CGFloat) -> CGRect? {
@@ -788,8 +1075,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         
         // 世界坐标：行的自然 y 不随滚动偏移变化（滚动通过 contentOffset + CTM 平移实现）
         let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex]
+        let dx = indentWorld(for: recordIndex)
         return CGRect(
-            x: drawingBounds.minX + 12,
+            x: drawingBounds.minX + 12 + dx,
             y: itemMinY,
             width: drawingBounds.width - 24,
             height: EventEntity.itemHeight
@@ -875,6 +1163,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         )
         stopDeceleration()
         stopZoomAnimation()
+        stopOffsetXAnimation()
         if animated {
             // 仅对 scale 做动画；offset 直接应用（避免“中心锚点重算 offset”抢写）
             let anchorWorld = CGPoint(x: camera.offset.x + anchor.x / max(targetScale, 0.0001),
@@ -911,6 +1200,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             )
             return
         }
+
+        stopOffsetXAnimation()
 
         let clampedScale = max(minZoomScale, min(maxZoomScale, camera.scale))
         Debugger.log(
@@ -969,7 +1260,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             let circleRadius: CGFloat = 12
             if !pinnedTopIndices.isEmpty {
                 for (stackIdx, aIndex) in pinnedTopIndices.enumerated() {
-                    let pinnedRect = anchoredPinnedRect(in: drawingBounds, stackOffset: stackIdx)
+                    let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                     let circleCenterX = pinnedRect.maxX - circleRadius - 8
                     let circleCenterY = pinnedRect.midY
                     let dx = worldPoint.x - circleCenterX
@@ -979,7 +1270,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             }
             if !pinnedBottomIndices.isEmpty {
                 for (stackIdx, aIndex) in pinnedBottomIndices.enumerated() {
-                    let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackIdx)
+                    let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                     let circleCenterX = pinnedRect.maxX - circleRadius - 8
                     let circleCenterY = pinnedRect.midY
                     let dx = worldPoint.x - circleCenterX
@@ -988,7 +1279,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 }
             }
             if let aIndex = anchoredIndex, anchoredEdge != .none {
-                let pinnedRect = anchoredPinnedRect(in: drawingBounds)
+                let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
                 let circleCenterX = pinnedRect.maxX - circleRadius - 8
                 let circleCenterY = pinnedRect.midY
                 let dx = worldPoint.x - circleCenterX
@@ -1035,7 +1326,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             let spacing: CGFloat = 8
             if !pinnedTopIndices.isEmpty {
                 for (stackIdx, aIndex) in pinnedTopIndices.enumerated() {
-                    let pinnedRect = anchoredPinnedRect(in: drawingBounds, stackOffset: stackIdx)
+                    let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                     let greenCenterX = pinnedRect.maxX - circleRadius - 8
                     let greenCenterY = pinnedRect.midY
                     let redCenterX = greenCenterX - (2 * circleRadius + spacing)
@@ -1047,7 +1338,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             }
             if !pinnedBottomIndices.isEmpty {
                 for (stackIdx, aIndex) in pinnedBottomIndices.enumerated() {
-                    let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackIdx)
+                    let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                     let greenCenterX = pinnedRect.maxX - circleRadius - 8
                     let greenCenterY = pinnedRect.midY
                     let redCenterX = greenCenterX - (2 * circleRadius + spacing)
@@ -1058,7 +1349,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 }
             }
             if let aIndex = anchoredIndex, anchoredEdge != .none {
-                let pinnedRect = anchoredPinnedRect(in: drawingBounds)
+                let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
                 let greenCenterX = pinnedRect.maxX - circleRadius - 8
                 let greenCenterY = pinnedRect.midY
                 let redCenterX = greenCenterX - (2 * circleRadius + spacing)
@@ -1108,7 +1399,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             let spacing: CGFloat = 8
             if !pinnedTopIndices.isEmpty {
                 for (stackIdx, aIndex) in pinnedTopIndices.enumerated() {
-                    let pinnedRect = anchoredPinnedRect(in: drawingBounds, stackOffset: stackIdx)
+                    let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                     let greenCenterX = pinnedRect.maxX - circleRadius - 8
                     let greenCenterY = pinnedRect.midY
                     let redCenterX = greenCenterX - (2 * circleRadius + spacing)
@@ -1120,7 +1411,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             }
             if !pinnedBottomIndices.isEmpty {
                 for (stackIdx, aIndex) in pinnedBottomIndices.enumerated() {
-                    let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackIdx)
+                    let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                     let greenCenterX = pinnedRect.maxX - circleRadius - 8
                     let greenCenterY = pinnedRect.midY
                     let redCenterX = greenCenterX - (2 * circleRadius + spacing)
@@ -1131,7 +1422,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 }
             }
             if let aIndex = anchoredIndex, anchoredEdge != .none {
-                let pinnedRect = anchoredPinnedRect(in: drawingBounds)
+                let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
                 let greenCenterX = pinnedRect.maxX - circleRadius - 8
                 let greenCenterY = pinnedRect.midY
                 let redCenterX = greenCenterX - (2 * circleRadius + spacing)
@@ -1186,7 +1477,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                     // 只有有附件的记录才有蓝色圆圈
                     guard let attachments = record.attachments, !attachments.isEmpty else { continue }
                     
-                    let pinnedRect = anchoredPinnedRect(in: drawingBounds, stackOffset: stackIdx)
+                    let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                     let greenCenterX = pinnedRect.maxX - circleRadius - 8
                     let greenCenterY = pinnedRect.midY
                     let redCenterX = greenCenterX - (2 * circleRadius + spacing)
@@ -1202,7 +1493,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                     let record = records[aIndex]
                     guard let attachments = record.attachments, !attachments.isEmpty else { continue }
                     
-                    let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackIdx)
+                    let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                     let greenCenterX = pinnedRect.maxX - circleRadius - 8
                     let greenCenterY = pinnedRect.midY
                     let redCenterX = greenCenterX - (2 * circleRadius + spacing)
@@ -1217,7 +1508,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 let record = records[aIndex]
                 guard let attachments = record.attachments, !attachments.isEmpty else { return nil }
                 
-                let pinnedRect = anchoredPinnedRect(in: drawingBounds)
+                let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
                 let greenCenterX = pinnedRect.maxX - circleRadius - 8
                 let greenCenterY = pinnedRect.midY
                 let redCenterX = greenCenterX - (2 * circleRadius + spacing)
@@ -1449,14 +1740,14 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         // 顶部堆叠命中优先
         if !pinnedTopIndices.isEmpty {
             for (stackIdx, idx) in pinnedTopIndices.enumerated() {
-                let itemRect = anchoredPinnedRect(in: drawingBounds, stackOffset: stackIdx)
+                let itemRect = anchoredPinnedRect(in: drawingBounds, recordIndex: idx, stackOffset: stackIdx)
                 if itemRect.contains(worldPoint) { return idx }
             }
         }
         // 底部堆叠命中
         if !pinnedBottomIndices.isEmpty {
             for (stackIdx, idx) in pinnedBottomIndices.enumerated() {
-                let itemRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackIdx)
+                let itemRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: idx, stackOffset: stackIdx)
                 if itemRect.contains(worldPoint) { return idx }
             }
         }
@@ -1475,7 +1766,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         guard index >= 0 && index < records.count else { return nil }
         // 顶部堆叠位置优先
         if let stackPos = pinnedTopIndices.firstIndex(of: index) {
-            let pinnedRect = anchoredPinnedRect(in: drawingBounds, stackOffset: stackPos)
+            let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: index, stackOffset: stackPos)
             let circleRadius: CGFloat = 12
             let circleCenterX = pinnedRect.maxX - circleRadius - 8
             let circleCenterY = pinnedRect.midY
@@ -1483,7 +1774,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         }
         // 底部堆叠位置
         if let stackPosB = pinnedBottomIndices.firstIndex(of: index) {
-            let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackPosB)
+            let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: index, stackOffset: stackPosB)
             let circleRadius: CGFloat = 12
             let circleCenterX = pinnedRect.maxX - circleRadius - 8
             let circleCenterY = pinnedRect.midY
@@ -1491,7 +1782,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         }
         // 兼容：单锚贴边
         if let aIndex = anchoredIndex, aIndex == index, anchoredEdge != .none {
-            let pinnedRect = anchoredPinnedRect(in: drawingBounds)
+            let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
             let circleRadius: CGFloat = 12
             let circleCenterX = pinnedRect.maxX - circleRadius - 8
             let circleCenterY = pinnedRect.midY
@@ -1524,7 +1815,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         // 1) 顶部堆叠优先检测
         if !pinnedTopIndices.isEmpty {
             for (stackIdx, aIndex) in pinnedTopIndices.enumerated() {
-                let pinnedRect = anchoredPinnedRect(in: drawingBounds, stackOffset: stackIdx)
+                let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                 let center = CGPoint(x: pinnedRect.maxX - circleRadius - 8, y: pinnedRect.midY)
                 let dx = worldPoint.x - center.x
                 let dy = worldPoint.y - center.y
@@ -1534,7 +1825,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         // 2) 底部堆叠检测
         if !pinnedBottomIndices.isEmpty {
             for (stackIdx, aIndex) in pinnedBottomIndices.enumerated() {
-                let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackIdx)
+                let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                 let center = CGPoint(x: pinnedRect.maxX - circleRadius - 8, y: pinnedRect.midY)
                 let dx = worldPoint.x - center.x
                 let dy = worldPoint.y - center.y
@@ -1543,7 +1834,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         }
         // 3) 单锚贴边
         if let aIndex = anchoredIndex, anchoredEdge != .none {
-            let pinnedRect = anchoredPinnedRect(in: drawingBounds)
+            let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
             let center = CGPoint(x: pinnedRect.maxX - circleRadius - 8, y: pinnedRect.midY)
             let dx = worldPoint.x - center.x
             let dy = worldPoint.y - center.y
@@ -1876,8 +2167,12 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         for (displayIndex, item) in displayItems.enumerated() {
             guard displayIndex < displayBaseMinY.count else { break }
             let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex]
+            let indentX: CGFloat = {
+                if case .record(let recordIndex) = item { return indentWorld(for: recordIndex) }
+                return 0
+            }()
             let itemRect = CGRect(
-                x: drawingBounds.minX + 12,
+                x: drawingBounds.minX + 12 + indentX,
                 y: itemMinY,
                 width: drawingBounds.width - 24,
                 height: displayItemHeight(item)
@@ -1935,21 +2230,22 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     }
 
     /// 计算锚定项被固定时的绘制 rect（顶/底）
-    private func anchoredPinnedRect(in drawingBounds: CGRect) -> CGRect {
+    private func anchoredPinnedRect(in drawingBounds: CGRect, recordIndex: Int) -> CGRect {
         let viewportHWorld = viewportWorldSize().height
         let pinnedMinY: CGFloat
         switch anchoredEdge {
         case .top:
             // 若顶部已有堆叠悬浮，则将单锚（绿圈）放置在堆叠之后的第一个槽位，避免与堆叠重叠
             if !pinnedTopIndices.isEmpty {
-                pinnedMinY = anchoredPinnedRect(in: drawingBounds, stackOffset: pinnedTopIndices.count).minY
+                pinnedMinY = contentOffset + edgePadding + CGFloat(pinnedTopIndices.count) * (EventEntity.itemHeight + EventEntity.itemSpacing)
             } else {
                 pinnedMinY = contentOffset + edgePadding
             }
         case .bottom:
             // 若底部已有堆叠悬浮，则将单锚（绿圈）放置在堆叠之上的第一个槽位，避免与堆叠重叠
             if !pinnedBottomIndices.isEmpty {
-                pinnedMinY = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: pinnedBottomIndices.count).minY
+                pinnedMinY = contentOffset + viewportHWorld - edgePadding - EventEntity.itemHeight
+                    - CGFloat(pinnedBottomIndices.count) * (EventEntity.itemHeight + EventEntity.itemSpacing)
             } else {
                 pinnedMinY = contentOffset + viewportHWorld - edgePadding - EventEntity.itemHeight
             }
@@ -1957,30 +2253,33 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             // 不应调用；提供一个合理默认值
             pinnedMinY = contentOffset + edgePadding
         }
+        let dx = indentWorld(for: recordIndex)
         return CGRect(
-            x: drawingBounds.minX + 12,
+            x: drawingBounds.minX + 12 + dx,
             y: pinnedMinY,
             width: drawingBounds.width - 24,
             height: EventEntity.itemHeight
         )
     }
     /// 顶部堆叠位置的绘制 rect（按 stackOffset 0,1,2... 逐条向下堆叠）
-    private func anchoredPinnedRect(in drawingBounds: CGRect, stackOffset: Int) -> CGRect {
+    private func anchoredPinnedRect(in drawingBounds: CGRect, recordIndex: Int, stackOffset: Int) -> CGRect {
         let pinnedMinY = contentOffset + edgePadding + CGFloat(stackOffset) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+        let dx = indentWorld(for: recordIndex)
         return CGRect(
-            x: drawingBounds.minX + 12,
+            x: drawingBounds.minX + 12 + dx,
             y: pinnedMinY,
             width: drawingBounds.width - 24,
             height: EventEntity.itemHeight
         )
     }
     /// 底部堆叠位置的绘制 rect（按 stackOffset 0,1,2... 自底向上堆叠）
-    private func anchoredPinnedRectBottom(in drawingBounds: CGRect, stackOffset: Int) -> CGRect {
+    private func anchoredPinnedRectBottom(in drawingBounds: CGRect, recordIndex: Int, stackOffset: Int) -> CGRect {
         let viewportHWorld = viewportWorldSize().height
         let pinnedMinY = contentOffset + viewportHWorld - edgePadding - EventEntity.itemHeight
             - CGFloat(stackOffset) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+        let dx = indentWorld(for: recordIndex)
         return CGRect(
-            x: drawingBounds.minX + 12,
+            x: drawingBounds.minX + 12 + dx,
             y: pinnedMinY,
             width: drawingBounds.width - 24,
             height: EventEntity.itemHeight
@@ -2026,8 +2325,12 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             guard displayIndex < displayBaseMinY.count else { break }
             let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex]
             let itemHeight = displayItemHeight(item)
+            let indentX: CGFloat = {
+                if case .record(let recordIndex) = item { return indentWorld(for: recordIndex) }
+                return 0
+            }()
             let itemRect = CGRect(
-                x: drawingBounds.minX + 12,
+                x: drawingBounds.minX + 12 + indentX,
                 y: itemMinY,
                 width: drawingBounds.width - 24,
                 height: itemHeight
@@ -2142,7 +2445,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         if !pinnedTopIndices.isEmpty {
             for (stackIdx, idx) in pinnedTopIndices.enumerated() {
                 guard idx >= 0, idx < records.count else { continue }
-                let pinnedRect = anchoredPinnedRect(in: drawingBounds, stackOffset: stackIdx)
+                let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: idx, stackOffset: stackIdx)
                 let record = records[idx]
                 EventEntity.draw(record: record, in: pinnedRect, context: context)
 
@@ -2218,7 +2521,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         if !pinnedBottomIndices.isEmpty {
             for (stackIdx, idx) in pinnedBottomIndices.enumerated() {
                 guard idx >= 0, idx < records.count else { continue }
-                let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackIdx)
+                let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: idx, stackOffset: stackIdx)
                 let record = records[idx]
                 EventEntity.draw(record: record, in: pinnedRect, context: context)
 
@@ -2292,7 +2595,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
 
         // 若存在单锚并需要固定，悬浮绘制该行（与顶部堆叠不重复）
         if let aIndex = anchoredIndex, anchoredEdge != .none, aIndex >= 0, aIndex < records.count, !pinnedTopIndices.contains(aIndex), !pinnedBottomIndices.contains(aIndex) {
-            let pinnedRect = anchoredPinnedRect(in: drawingBounds)
+            let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
             let record = records[aIndex]
             EventEntity.draw(record: record, in: pinnedRect, context: context)
 
@@ -2384,11 +2687,11 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 for idx in highlightIndices {
                     let rectToHighlight: CGRect
                     if let stackPos = pinnedTopIndices.firstIndex(of: idx) {
-                        rectToHighlight = anchoredPinnedRect(in: drawingBounds, stackOffset: stackPos)
+                        rectToHighlight = anchoredPinnedRect(in: drawingBounds, recordIndex: idx, stackOffset: stackPos)
                     } else if let stackPosB = pinnedBottomIndices.firstIndex(of: idx) {
-                        rectToHighlight = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackPosB)
+                        rectToHighlight = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: idx, stackOffset: stackPosB)
                     } else if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
-                        rectToHighlight = anchoredPinnedRect(in: drawingBounds)
+                        rectToHighlight = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
                     } else {
                         rectToHighlight = contentRectForRecordIndex(idx, in: drawingBounds, offset: contentOffset)
                             ?? CGRect(x: drawingBounds.minX + 12, y: drawingBounds.minY, width: drawingBounds.width - 24, height: EventEntity.itemHeight)
@@ -2408,11 +2711,11 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 guard idx >= 0, idx < records.count else { continue }
                 let rectToHighlight: CGRect
                 if let stackPos = pinnedTopIndices.firstIndex(of: idx) {
-                    rectToHighlight = anchoredPinnedRect(in: drawingBounds, stackOffset: stackPos)
+                    rectToHighlight = anchoredPinnedRect(in: drawingBounds, recordIndex: idx, stackOffset: stackPos)
                 } else if let stackPosB = pinnedBottomIndices.firstIndex(of: idx) {
-                    rectToHighlight = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackPosB)
+                    rectToHighlight = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: idx, stackOffset: stackPosB)
                 } else if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
-                    rectToHighlight = anchoredPinnedRect(in: drawingBounds)
+                    rectToHighlight = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
                 } else {
                     rectToHighlight = contentRectForRecordIndex(idx, in: drawingBounds, offset: contentOffset)
                         ?? CGRect(x: drawingBounds.minX + 12, y: drawingBounds.minY, width: drawingBounds.width - 24, height: EventEntity.itemHeight)
@@ -2430,11 +2733,11 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             let idx = ls.sourceIndex
             let rectToHighlight: CGRect
             if let stackPos = pinnedTopIndices.firstIndex(of: idx) {
-                rectToHighlight = anchoredPinnedRect(in: drawingBounds, stackOffset: stackPos)
+                rectToHighlight = anchoredPinnedRect(in: drawingBounds, recordIndex: idx, stackOffset: stackPos)
             } else if let stackPosB = pinnedBottomIndices.firstIndex(of: idx) {
-                rectToHighlight = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackPosB)
+                rectToHighlight = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: idx, stackOffset: stackPosB)
             } else if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
-                rectToHighlight = anchoredPinnedRect(in: drawingBounds)
+                rectToHighlight = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
             } else {
                 rectToHighlight = contentRectForRecordIndex(idx, in: drawingBounds, offset: contentOffset)
                     ?? CGRect(x: drawingBounds.minX + 12, y: drawingBounds.minY, width: drawingBounds.width - 24, height: EventEntity.itemHeight)
@@ -2480,6 +2783,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
 /// 文件路径：Thread_Ver_0/EventList.swift
 struct EventListViewMacOS: NSViewRepresentable {
     let records: [Record]
+    let threads: [Thread]
     let width: CGFloat?
     let height: CGFloat?
     let showBorder: Bool
@@ -2502,6 +2806,7 @@ struct EventListViewMacOS: NSViewRepresentable {
     func makeNSView(context: Context) -> EventListDrawViewMac {
         let view = EventListDrawViewMac()
         view.records = records
+        view.threads = threads
         view.customWidth = width
         view.customHeight = height
         view.showBorder = showBorder
@@ -2520,12 +2825,13 @@ struct EventListViewMacOS: NSViewRepresentable {
     
     func updateNSView(_ nsView: EventListDrawViewMac, context: Context) {
         nsView.records = records
+        nsView.threads = threads
         nsView.customWidth = width
         nsView.customHeight = height
         nsView.showBorder = showBorder
         nsView.scrollMultiplier = scrollMultiplier
         
-        if !nsView.isMagnifying && nsView.camera != camera {
+        if !nsView.isMagnifying && !nsView.isPanning && nsView.camera != camera {
             context.coordinator.isApplyingFromSwiftUI = true
             nsView.setCameraFromExternal(camera, animated: false)
             context.coordinator.isApplyingFromSwiftUI = false
@@ -2542,8 +2848,23 @@ class EventListDrawViewMac: NSView {
     private let minZoomScale: CGFloat = 0.10
     private let maxZoomScale: CGFloat = 2.00
     fileprivate private(set) var isMagnifying: Bool = false
+    fileprivate private(set) var isPanning: Bool = false
     private var contentOffsetX: CGFloat = 0
     var onCameraChanged: ((EventListCamera) -> Void)? = nil
+
+    // MARK: - Horizontal bounce / pan (macOS)
+    private var offsetXTimer: Timer? = nil
+    private var offsetXAnimStartTime: TimeInterval = 0
+    private let offsetXAnimDuration: TimeInterval = 0.28
+    private var offsetXAnimFrom: CGFloat = 0
+    private var offsetXAnimTo: CGFloat = 0
+    private var scrollEndDebounceTimer: Timer? = nil
+    private var panStartOffset: CGPoint = .zero
+
+    private lazy var panGestureRecognizer: NSPanGestureRecognizer = {
+        let r = NSPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        return r
+    }()
 
     /// 方案A：当 viewport 尺寸未就绪（例如 bounds/width=0）时，外部 camera 不立即 apply，
     /// 而是缓存，等待 layout 后再 apply 一次，避免 clampOffsetsToBounds() 把 offsetX 夹成 0 并回写持久化。
@@ -2609,18 +2930,15 @@ class EventListDrawViewMac: NSView {
 
         let viewportW = viewportScreenSize().width
         let viewportWorldW = viewportWorldSize().width
-        let contentWorldW = viewportW
+        let contentWorldW = contentWorldWidth()
         // 方案A：viewportW 未就绪时不要做 X clamp（否则会把 offsetX 夹成 0，污染持久化）
         if viewportW <= 1 {
             return
         }
-        if contentWorldW >= viewportWorldW {
-            let minX: CGFloat = 0
-            let maxX: CGFloat = contentWorldW - viewportWorldW
-            contentOffsetX = max(minX, min(contentOffsetX, maxX))
-        } else {
-            contentOffsetX = (contentWorldW - viewportWorldW) / 2
-        }
+        // 左对齐语义：minX 固定为 0；允许水平画板（contentWorldW - viewportWorldW）
+        let minX: CGFloat = 0
+        let maxX: CGFloat = max(0, contentWorldW - viewportWorldW)
+        contentOffsetX = max(minX, min(contentOffsetX, maxX))
     }
 
     private func rubberBandScale(_ raw: CGFloat) -> CGFloat {
@@ -2664,6 +2982,8 @@ class EventListDrawViewMac: NSView {
             return
         }
         stopZoomTimer()
+        stopOffsetXTimer()
+        scrollEndDebounceTimer?.invalidate()
         if animated {
             // 仅对 scale 做动画；offset 直接采用外部值（避免不同锚点重算 offset 造成抖动）
             let anchorWorld = CGPoint(x: camera.offset.x + anchor.x / max(targetScale, 0.0001),
@@ -2695,6 +3015,9 @@ class EventListDrawViewMac: NSView {
             )
             return
         }
+
+        stopOffsetXTimer()
+        scrollEndDebounceTimer?.invalidate()
 
         let clampedScale = max(minZoomScale, min(maxZoomScale, camera.scale))
         zoomScale = max(0.0001, clampedScale)
@@ -2745,9 +3068,29 @@ class EventListDrawViewMac: NSView {
         }
     }
 
+    // MARK: - Thread hierarchy / indentation (macOS)
+    /// Thread 列表（用于按“最近更新的靠左”进行缩进；若为空则所有记录视为 level=0）
+    var threads: [Thread] = [] {
+        didSet {
+            rebuildThreadLevelsCache()
+            rebuildRecordLevelsCache()
+            needsDisplay = true
+        }
+    }
+
+    /// 缩进参数：在最小缩放时，每级缩进的屏幕像素（px）
+    private let maxIndentPxPerLevelAtMinScale: CGFloat = 50
+    private var lastActivityByThreadUUID: [String: String] = [:]
+    private var levelByThreadUUID: [String: Int] = [:]
+    private var levelByRecordIndex: [Int: Int] = [:]
+    /// 避免刷屏：仅当缩进诊断信息变化时输出
+    private var lastIndentDiagnostics: (threads: Int, anyParent: Bool, records: Int, recordsWithRefs: Int, maxLevel: Int)? = nil
+
     var records: [Record] = [] {
         didSet {
             rebuildDisplayModel()
+            rebuildThreadLevelsCache()
+            rebuildRecordLevelsCache()
             updateContentSize()
         }
     }
@@ -2801,6 +3144,90 @@ class EventListDrawViewMac: NSView {
         if !displayItems.isEmpty { y -= EventEntity.itemSpacing }
         cachedTotalHeight = y + edgePadding
     }
+
+    private func rebuildThreadLevelsCache() {
+        lastActivityByThreadUUID.removeAll(keepingCapacity: true)
+        levelByThreadUUID.removeAll(keepingCapacity: true)
+
+        for t in threads {
+            lastActivityByThreadUUID[t.uuid] = t.createdAt
+        }
+        for r in records {
+            guard let refs = r.threadRefs, !refs.isEmpty else { continue }
+            for uuid in refs {
+                let current = lastActivityByThreadUUID[uuid]
+                if current == nil || r.time > (current ?? "") {
+                    lastActivityByThreadUUID[uuid] = r.time
+                }
+            }
+        }
+        let sorted = threads.sorted { a, b in
+            let ta = lastActivityByThreadUUID[a.uuid] ?? a.createdAt
+            let tb = lastActivityByThreadUUID[b.uuid] ?? b.createdAt
+            if ta != tb { return ta > tb }
+            if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
+            return a.title < b.title
+        }
+        for (idx, t) in sorted.enumerated() {
+            levelByThreadUUID[t.uuid] = idx
+        }
+    }
+
+    private func rebuildRecordLevelsCache() {
+        rebuildThreadLevelsCache()
+
+        levelByRecordIndex.removeAll(keepingCapacity: true)
+        guard !records.isEmpty else { return }
+        var recordsWithRefs = 0
+        for (i, r) in records.enumerated() {
+            let level: Int = {
+                guard let refs = r.threadRefs, !refs.isEmpty else { return 0 }
+                recordsWithRefs += 1
+                return refs.compactMap { levelByThreadUUID[$0] }.max() ?? 0
+            }()
+            levelByRecordIndex[i] = level
+        }
+
+        let anyParent = threads.contains(where: { $0.parentUUID != nil })
+        let maxLevel = levelByRecordIndex.values.max() ?? 0
+        let diag = (threads: threads.count, anyParent: anyParent, records: records.count, recordsWithRefs: recordsWithRefs, maxLevel: maxLevel)
+        if lastIndentDiagnostics == nil
+            || lastIndentDiagnostics?.threads != diag.threads
+            || lastIndentDiagnostics?.anyParent != diag.anyParent
+            || lastIndentDiagnostics?.records != diag.records
+            || lastIndentDiagnostics?.recordsWithRefs != diag.recordsWithRefs
+            || lastIndentDiagnostics?.maxLevel != diag.maxLevel
+        {
+            lastIndentDiagnostics = diag
+            Debugger.log("🧵 IndentDiag(macOS) | threads=\(diag.threads) anyParent=\(diag.anyParent) | records=\(diag.records) recordsWithThreadRefs=\(diag.recordsWithRefs) | maxLevel=\(diag.maxLevel)")
+            for i in 0..<min(5, records.count) {
+                let refs = records[i].threadRefs ?? []
+                let lvl = levelByRecordIndex[i] ?? 0
+                Debugger.log("🧵 IndentSample(macOS) | record[\(i)] refs=\(refs) -> level=\(lvl)")
+            }
+        }
+    }
+
+    private func indentWorldPerLevel() -> CGFloat {
+        let s = max(zoomScale, 0.0001)
+        if s >= 0.999 { return 0 }
+        let denom = max(0.0001, 1 - minZoomScale)
+        let t = max(0, min(1, (1 - s) / denom))
+        let indentPx = maxIndentPxPerLevelAtMinScale * t
+        return indentPx / s
+    }
+
+    private func indentWorld(for recordIndex: Int) -> CGFloat {
+        let level = levelByRecordIndex[recordIndex] ?? 0
+        return CGFloat(level) * indentWorldPerLevel()
+    }
+
+    private func contentWorldWidth() -> CGFloat {
+        let viewportW = viewportScreenSize().width
+        guard viewportW > 0 else { return viewportW }
+        let maxLevel = levelByRecordIndex.values.max() ?? 0
+        return viewportW + CGFloat(maxLevel) * indentWorldPerLevel()
+    }
     
     private func dayKey(from record: Record) -> String {
         let t = record.time
@@ -2824,7 +3251,8 @@ class EventListDrawViewMac: NSView {
         guard case .record = displayItems[displayIndex] else { return nil }
         // 世界坐标：自然 y 不随滚动偏移变化（滚动通过 contentOffset + CTM 平移实现）
         let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex]
-        return CGRect(x: drawingBounds.minX + 12, y: itemMinY, width: drawingBounds.width - 24, height: EventEntity.itemHeight)
+        let dx = indentWorld(for: recordIndex)
+        return CGRect(x: drawingBounds.minX + 12 + dx, y: itemMinY, width: drawingBounds.width - 24, height: EventEntity.itemHeight)
     }
     
     private func displayIndexAtContentY(_ contentY: CGFloat) -> Int? {
@@ -2901,6 +3329,7 @@ class EventListDrawViewMac: NSView {
     private func setupTracking() {
         // 启用鼠标事件追踪和滚动事件
         wantsLayer = true  // 启用 layer-backing，提升性能和事件响应
+        addGestureRecognizer(panGestureRecognizer)
         Debugger.log("💻 事件追踪已启用: acceptsFirstResponder=\(acceptsFirstResponder), wantsLayer=\(wantsLayer)")
     }
     
@@ -2922,17 +3351,51 @@ class EventListDrawViewMac: NSView {
             Debugger.log("💻 视图已从 window 移除")
         }
     }
+
+    @objc private func handlePan(_ r: NSPanGestureRecognizer) {
+        // 缩放进行中：不允许同时平移
+        if isMagnifying { return }
+
+        switch r.state {
+        case .began:
+            stopZoomTimer()
+            stopOffsetXTimer()
+            scrollEndDebounceTimer?.invalidate()
+            isPanning = true
+            panStartOffset = CGPoint(x: contentOffsetX, y: contentOffset)
+
+        case .changed:
+            let translation = r.translation(in: self)
+            let s = max(zoomScale, 0.0001)
+            let rawX = panStartOffset.x - translation.x / s
+            let rawY = panStartOffset.y - translation.y / s
+
+            let b = offsetXBounds()
+            contentOffsetX = rubberBandOffset(rawX, min: b.minX, max: b.maxX)
+            contentOffset = rawY
+            needsDisplay = true
+
+        case .ended, .cancelled, .failed:
+            isPanning = false
+            startOffsetXBounceIfNeeded()
+            onCameraChanged?(camera)
+            needsDisplay = true
+
+        default:
+            break
+        }
+    }
     
     // 处理滚轮事件（同时支持触摸板和鼠标滚轮）
     override func scrollWheel(with event: NSEvent) {
-        // 如果是静止状态（deltaY=0），不输出任何日志
-        if event.deltaY == 0 {
+        // 如果是静止状态（deltaX/deltaY 都为 0），不输出任何日志
+        if event.deltaX == 0 && event.deltaY == 0 {
             super.scrollWheel(with: event)
             return
         }
         
-        // 缩放进行中：不允许同时滚动
-        if isMagnifying { return }
+        // 缩放/拖拽进行中：不允许同时滚动
+        if isMagnifying || isPanning { return }
         
         // 检查窗口是否有焦点，避免窗口切换时触发 NSXPCDecoder 错误
         let hasFocus = window?.isKeyWindow ?? false
@@ -2969,12 +3432,21 @@ class EventListDrawViewMac: NSView {
             // Debugger.log("💻 [\(deviceType)] 输入: \(inputDirection), deltaY=\(event.deltaY), phase=\(event.phase.rawValue)")  // ← phase 可能触发序列化
         }
         
-        // 更新 contentOffset（传统滚动：向上推时 deltaY 为正，contentOffset 应减少，视窗向上移动）
-        // 应用滚动倍数
-        let oldOffset = contentOffset
-        // “屏幕像素滚动”语义：屏幕输入 deltaY(px) -> 世界位移 deltaWorld = deltaY / scale
-        contentOffset -= (event.deltaY * scrollMultiplier) / max(zoomScale, 0.0001)
-        let newOffset = contentOffset
+        // “屏幕像素滚动”语义：屏幕输入 delta(px) -> 世界位移 deltaWorld = delta / scale
+        let s = max(zoomScale, 0.0001)
+
+        // Y：沿用既有语义（向上推时 deltaY 为正，contentOffset 应减少）
+        let oldOffsetY = contentOffset
+        contentOffset -= (event.deltaY * scrollMultiplier) / s
+        let newOffsetY = contentOffset
+
+        // X：水平画板（左对齐 + 回弹）
+        let oldOffsetX = contentOffsetX
+        let rawX = contentOffsetX - (event.deltaX * scrollMultiplier) / s
+        let b = offsetXBounds()
+        contentOffsetX = rubberBandOffset(rawX, min: b.minX, max: b.maxX)
+        needsDisplay = true
+        scheduleOffsetXBounceDebounced()
         
         // 输出倍数效果
         // if scrollMultiplier != 1.0 {
@@ -2982,13 +3454,13 @@ class EventListDrawViewMac: NSView {
         // }
         
         // 分析列表移动方向（只在窗口有焦点时输出日志）
-        if newOffset != oldOffset {
+        if newOffsetY != oldOffsetY || contentOffsetX != oldOffsetX {
             if hasFocus {
-                let offsetChange = newOffset - oldOffset
+                let offsetChange = newOffsetY - oldOffsetY
                 let listMoveDirection = offsetChange > 0 ? "列表向上移动↑" : "列表向下移动↓"
                 let visibleContent = offsetChange > 0 ? "下方内容变可见" : "上方内容变可见"
                 
-                Debugger.log("💻   → contentOffset: \(String(format: "%.1f", oldOffset)) → \(String(format: "%.1f", newOffset)) (变化: \(String(format: "%+.1f", offsetChange)))")
+                Debugger.log("💻   → offsetY: \(String(format: "%.1f", oldOffsetY)) → \(String(format: "%.1f", newOffsetY)) (变化: \(String(format: "%+.1f", offsetChange))) | offsetX: \(String(format: "%.1f", oldOffsetX)) → \(String(format: "%.1f", contentOffsetX))")
                 Debugger.log("💻   → \(listMoveDirection), \(visibleContent)")
                 
                 // 计算并输出可见条目
@@ -3010,8 +3482,8 @@ class EventListDrawViewMac: NSView {
         } else {
             if hasFocus {
                 // 已经到达滚动边界
-                let boundary = oldOffset == 0 ? "顶部边界" : "底部边界"
-                Debugger.log("💻   → 已到达\(boundary)，contentOffset保持不变: \(String(format: "%.1f", oldOffset))")
+                let boundary = oldOffsetY == 0 ? "顶部边界" : "底部边界"
+                Debugger.log("💻   → 已到达\(boundary)，offsetY保持不变: \(String(format: "%.1f", oldOffsetY))")
                 
                 // 即使到达边界，也输出当前可见条目
                 let visible = calculateVisibleIndices()

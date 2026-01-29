@@ -5,6 +5,8 @@ struct ThreadFormView: View {
     
     @State private var titleText: String = ""
     @State private var threads: [Thread] = []
+    /// 选择父 Thread（nil 表示根节点）
+    @State private var selectedParentUUID: String? = nil
     @State private var isLoading: Bool = false
     @State private var statusMessage: StatusMessage?
     
@@ -68,6 +70,44 @@ struct ThreadFormView: View {
             TextField("请输入 Thread 标题", text: $titleText)
                 .textFieldStyle(RoundedBorderTextFieldStyle())
                 .disabled(isLoading)
+
+            // 父 Thread 选择器：构建树结构层级
+            Text("父 Thread（可选）")
+                .font(.headline)
+            Menu {
+                Button("无（作为根节点）") {
+                    selectedParentUUID = nil
+                }
+                if threads.isEmpty {
+                    Text("暂无 Thread")
+                        .foregroundColor(.secondary)
+                } else {
+                    ForEach(threads) { t in
+                        Button(t.title) {
+                            selectedParentUUID = t.uuid
+                        }
+                    }
+                }
+            } label: {
+                HStack {
+                    Text(parentTitle())
+                        .foregroundColor(selectedParentUUID == nil ? .secondary : .primary)
+                    Spacer()
+                    Image(systemName: "chevron.down")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.gray.opacity(0.05))
+                .cornerRadius(8)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color.gray.opacity(0.3), lineWidth: 1)
+                )
+            }
+            .disabled(isLoading || threads.isEmpty)
         }
     }
     
@@ -166,11 +206,14 @@ struct ThreadFormView: View {
             return
         }
         
+        // 循环保护（UI 层）：不允许把自己设为父（更复杂的环在计算 level 时兜底）
+        // 这里新建 thread 的 uuid 尚未生成，因此无法检查“父链成环”；后续 level 计算会做环检测。
+
         isLoading = true
         statusMessage = nil
         
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = ThreadStore.createThread(title: trimmed)
+            let result = ThreadStore.createThread(title: trimmed, parentUUID: selectedParentUUID)
             let reloadResult = ThreadStore.loadThreads()
             
             DispatchQueue.main.async {
@@ -178,6 +221,7 @@ struct ThreadFormView: View {
                 switch result {
                 case .success:
                     self.titleText = ""
+                    self.selectedParentUUID = nil
                     self.statusMessage = .success("Thread 已保存")
                 case .failure(let error):
                     self.statusMessage = .error(error.localizedDescription)
@@ -195,6 +239,7 @@ struct ThreadFormView: View {
     private func loadThreads() {
         guard config.selectedFolderPath != nil else {
             threads = []
+            selectedParentUUID = nil
             statusMessage = .error("请先选择文件夹")
             return
         }
@@ -209,6 +254,10 @@ struct ThreadFormView: View {
                 switch result {
                 case .success(let loaded):
                     self.threads = loaded
+                    if let p = self.selectedParentUUID,
+                       !loaded.contains(where: { $0.uuid == p }) {
+                        self.selectedParentUUID = nil
+                    }
                     if loaded.isEmpty {
                         self.statusMessage = .info("暂无 Thread 记录")
                     } else {
@@ -220,6 +269,11 @@ struct ThreadFormView: View {
                 }
             }
         }
+    }
+
+    private func parentTitle() -> String {
+        guard let p = selectedParentUUID else { return "无（作为根节点）" }
+        return threads.first(where: { $0.uuid == p })?.title ?? "无（作为根节点）"
     }
 }
 
