@@ -2316,6 +2316,196 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         context.scaleBy(x: zoomScale, y: zoomScale)
         context.translateBy(x: -contentOffsetX, y: -contentOffset)
         
+        // Thread 连线（仅在缩小 < 100% 且开始缩进时显示）
+        // 规则：
+        // - 主 thread：record.threadRefs 中“最近更新”的那个（基于 lastActivityByThreadUUID）
+        // - x：thread 泳道（baseLeft + level * indentPerLevel - inset）
+        // - y：左侧圆点中心（本实现为泳道上的小圆点）
+        // - 多 refs：只画主 thread（你选的是 B）
+        let indentPerLevel = indentWorldPerLevel()
+        if zoomScale < 0.999, indentPerLevel > 0.0001 {
+            context.saveGState()
+            
+            let laneInsetPx: CGFloat = 10
+            let horizontalGapPx: CGFloat = 4
+            let nodeRadiusPx: CGFloat = 2.5
+            let lineWidthPx: CGFloat = 1.0
+            
+            let laneInsetW = laneInsetPx / max(zoomScale, 0.0001)
+            let horizontalGapW = horizontalGapPx / max(zoomScale, 0.0001)
+            let nodeRadiusW = nodeRadiusPx / max(zoomScale, 0.0001)
+            let lineWidthW = lineWidthPx / max(zoomScale, 0.0001) // 保持屏幕像素语义（线宽不随缩放变得不可见）
+            
+            let lineColor = UIColor.systemGray3.withAlphaComponent(0.85).cgColor
+            context.setStrokeColor(lineColor)
+            context.setLineWidth(lineWidthW)
+            context.setLineCap(.round)
+            context.setLineJoin(.round)
+            
+            struct ThreadNode {
+                let recordIndex: Int
+                let threadUUID: String
+                let laneX: CGFloat
+                let nodeCenter: CGPoint
+                let rectMinX: CGFloat
+            }
+            
+            func mainThreadUUID(for recordIndex: Int) -> String? {
+                guard recordIndex >= 0, recordIndex < records.count else { return nil }
+                guard let refs = records[recordIndex].threadRefs, !refs.isEmpty else { return nil }
+                var bestUUID: String? = nil
+                var bestTime: String = ""
+                for uuid in refs {
+                    let t = lastActivityByThreadUUID[uuid] ?? ""
+                    if bestUUID == nil || t > bestTime || (t == bestTime && uuid < (bestUUID ?? "")) {
+                        bestUUID = uuid
+                        bestTime = t
+                    }
+                }
+                return bestUUID
+            }
+            
+            func laneX(for threadUUID: String) -> CGFloat? {
+                guard let lvl = levelByThreadUUID[threadUUID] else { return nil }
+                return drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel - laneInsetW
+            }
+            
+            var nodes: [ThreadNode] = []
+            nodes.reserveCapacity(64)
+            
+            var includedRecordIndices = Set<Int>()
+            
+            // 1) 先收集“随内容滚动”的可见 records（排除 pinned/anchored，避免重复）
+            for (displayIndex, item) in displayItems.enumerated() {
+                guard displayIndex < displayBaseMinY.count else { break }
+                guard case .record(let recordIndex) = item else { continue }
+                if (anchoredEdge != .none && anchoredIndex == recordIndex)
+                    || pinnedTopIndices.contains(recordIndex)
+                    || pinnedBottomIndices.contains(recordIndex) {
+                    continue
+                }
+                
+                let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex]
+                let itemRect = CGRect(
+                    x: drawingBounds.minX + 12 + indentWorld(for: recordIndex),
+                    y: itemMinY,
+                    width: drawingBounds.width - 24,
+                    height: EventEntity.itemHeight
+                )
+                if itemRect.minY > bottomWorld { break }
+                guard itemRect.maxY >= topWorld && itemRect.minY <= bottomWorld else { continue }
+                
+                guard let t = mainThreadUUID(for: recordIndex),
+                      let lx = laneX(for: t) else { continue }
+                
+                nodes.append(ThreadNode(
+                    recordIndex: recordIndex,
+                    threadUUID: t,
+                    laneX: lx,
+                    nodeCenter: CGPoint(x: lx, y: itemRect.midY),
+                    rectMinX: itemRect.minX
+                ))
+                includedRecordIndices.insert(recordIndex)
+            }
+            
+            // 2) 顶部 pinned
+            if !pinnedTopIndices.isEmpty {
+                for (stackIdx, recordIndex) in pinnedTopIndices.enumerated() {
+                    guard recordIndex >= 0, recordIndex < records.count else { continue }
+                    guard !includedRecordIndices.contains(recordIndex) else { continue }
+                    let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: recordIndex, stackOffset: stackIdx)
+                    guard let t = mainThreadUUID(for: recordIndex),
+                          let lx = laneX(for: t) else { continue }
+                    nodes.append(ThreadNode(
+                        recordIndex: recordIndex,
+                        threadUUID: t,
+                        laneX: lx,
+                        nodeCenter: CGPoint(x: lx, y: pinnedRect.midY),
+                        rectMinX: pinnedRect.minX
+                    ))
+                    includedRecordIndices.insert(recordIndex)
+                }
+            }
+            
+            // 3) 底部 pinned
+            if !pinnedBottomIndices.isEmpty {
+                for (stackIdx, recordIndex) in pinnedBottomIndices.enumerated() {
+                    guard recordIndex >= 0, recordIndex < records.count else { continue }
+                    guard !includedRecordIndices.contains(recordIndex) else { continue }
+                    let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: recordIndex, stackOffset: stackIdx)
+                    guard let t = mainThreadUUID(for: recordIndex),
+                          let lx = laneX(for: t) else { continue }
+                    nodes.append(ThreadNode(
+                        recordIndex: recordIndex,
+                        threadUUID: t,
+                        laneX: lx,
+                        nodeCenter: CGPoint(x: lx, y: pinnedRect.midY),
+                        rectMinX: pinnedRect.minX
+                    ))
+                    includedRecordIndices.insert(recordIndex)
+                }
+            }
+            
+            // 4) 单锚 pinned（若存在且未被上面覆盖）
+            if let aIndex = anchoredIndex,
+               anchoredEdge != .none,
+               aIndex >= 0, aIndex < records.count,
+               !includedRecordIndices.contains(aIndex),
+               !pinnedTopIndices.contains(aIndex),
+               !pinnedBottomIndices.contains(aIndex) {
+                let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
+                if let t = mainThreadUUID(for: aIndex),
+                   let lx = laneX(for: t) {
+                    nodes.append(ThreadNode(
+                        recordIndex: aIndex,
+                        threadUUID: t,
+                        laneX: lx,
+                        nodeCenter: CGPoint(x: lx, y: pinnedRect.midY),
+                        rectMinX: pinnedRect.minX
+                    ))
+                    includedRecordIndices.insert(aIndex)
+                }
+            }
+            
+            // 连接顺序：按屏幕从上到下（y 从小到大）连接同一 thread 的相邻节点
+            nodes.sort { $0.nodeCenter.y < $1.nodeCenter.y }
+            
+            var lastYByThread: [String: CGFloat] = [:]
+            lastYByThread.reserveCapacity(32)
+            
+            for n in nodes {
+                if let lastY = lastYByThread[n.threadUUID] {
+                    context.beginPath()
+                    context.move(to: CGPoint(x: n.laneX, y: lastY))
+                    context.addLine(to: CGPoint(x: n.laneX, y: n.nodeCenter.y))
+                    context.strokePath()
+                }
+                
+                // 横向短线：从泳道到矩形左侧（留一个小 gap，避免压住卡片边框）
+                let endX = max(n.laneX, n.rectMinX - horizontalGapW)
+                context.beginPath()
+                context.move(to: n.nodeCenter)
+                context.addLine(to: CGPoint(x: endX, y: n.nodeCenter.y))
+                context.strokePath()
+                
+                lastYByThread[n.threadUUID] = n.nodeCenter.y
+            }
+            
+            // 节点圆点（泳道上的“左侧圆点”）
+            context.setFillColor(UIColor.systemGray3.withAlphaComponent(0.95).cgColor)
+            for n in nodes {
+                let r = CGRect(
+                    x: n.nodeCenter.x - nodeRadiusW,
+                    y: n.nodeCenter.y - nodeRadiusW,
+                    width: nodeRadiusW * 2,
+                    height: nodeRadiusW * 2
+                )
+                context.fillEllipse(in: r)
+            }
+            
+            context.restoreGState()
+        }
+        
         // 虚拟化渲染统计
         var visibleCount = 0
         var skippedCount = 0
@@ -3741,6 +3931,118 @@ class EventListDrawViewMac: NSView {
         context.scaleBy(x: zoomScale, y: zoomScale)
         context.translateBy(x: -contentOffsetX, y: -contentOffset)
         
+        // Thread 连线（macOS，缩小 < 100% 且开始缩进时显示）
+        let indentPerLevel = indentWorldPerLevel()
+        if zoomScale < 0.999, indentPerLevel > 0.0001 {
+            context.saveGState()
+            
+            let laneInsetPx: CGFloat = 10
+            let horizontalGapPx: CGFloat = 4
+            let nodeRadiusPx: CGFloat = 2.5
+            let lineWidthPx: CGFloat = 1.0
+            
+            let laneInsetW = laneInsetPx / max(zoomScale, 0.0001)
+            let horizontalGapW = horizontalGapPx / max(zoomScale, 0.0001)
+            let nodeRadiusW = nodeRadiusPx / max(zoomScale, 0.0001)
+            let lineWidthW = lineWidthPx / max(zoomScale, 0.0001)
+            
+            context.setStrokeColor(NSColor.systemGray.withAlphaComponent(0.55).cgColor)
+            context.setLineWidth(lineWidthW)
+            context.setLineCap(.round)
+            context.setLineJoin(.round)
+            
+            struct ThreadNode {
+                let threadUUID: String
+                let laneX: CGFloat
+                let nodeCenter: CGPoint
+                let rectMinX: CGFloat
+            }
+            
+            func mainThreadUUID(for recordIndex: Int) -> String? {
+                guard recordIndex >= 0, recordIndex < records.count else { return nil }
+                guard let refs = records[recordIndex].threadRefs, !refs.isEmpty else { return nil }
+                var bestUUID: String? = nil
+                var bestTime: String = ""
+                for uuid in refs {
+                    let t = lastActivityByThreadUUID[uuid] ?? ""
+                    if bestUUID == nil || t > bestTime || (t == bestTime && uuid < (bestUUID ?? "")) {
+                        bestUUID = uuid
+                        bestTime = t
+                    }
+                }
+                return bestUUID
+            }
+            
+            func laneX(for threadUUID: String) -> CGFloat? {
+                guard let lvl = levelByThreadUUID[threadUUID] else { return nil }
+                return drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel - laneInsetW
+            }
+            
+            var nodes: [ThreadNode] = []
+            nodes.reserveCapacity(64)
+            
+            for (displayIndex, item) in displayItems.enumerated() {
+                guard displayIndex < displayBaseMinY.count else { break }
+                guard case .record(let recordIndex) = item else { continue }
+                
+                let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex]
+                let itemRect = CGRect(
+                    x: drawingBounds.minX + 12 + indentWorld(for: recordIndex),
+                    y: itemMinY,
+                    width: drawingBounds.width - 24,
+                    height: EventEntity.itemHeight
+                )
+                
+                if itemRect.minY > bottomWorld { break }
+                guard itemRect.maxY >= topWorld && itemRect.minY <= bottomWorld else { continue }
+                
+                guard let t = mainThreadUUID(for: recordIndex),
+                      let lx = laneX(for: t) else { continue }
+                
+                nodes.append(ThreadNode(
+                    threadUUID: t,
+                    laneX: lx,
+                    nodeCenter: CGPoint(x: lx, y: itemRect.midY),
+                    rectMinX: itemRect.minX
+                ))
+            }
+            
+            nodes.sort { $0.nodeCenter.y < $1.nodeCenter.y }
+            
+            var lastYByThread: [String: CGFloat] = [:]
+            lastYByThread.reserveCapacity(32)
+            
+            for n in nodes {
+                if let lastY = lastYByThread[n.threadUUID] {
+                    context.beginPath()
+                    context.move(to: CGPoint(x: n.laneX, y: lastY))
+                    context.addLine(to: CGPoint(x: n.laneX, y: n.nodeCenter.y))
+                    context.strokePath()
+                }
+                
+                let endX = max(n.laneX, n.rectMinX - horizontalGapW)
+                context.beginPath()
+                context.move(to: n.nodeCenter)
+                context.addLine(to: CGPoint(x: endX, y: n.nodeCenter.y))
+                context.strokePath()
+                
+                lastYByThread[n.threadUUID] = n.nodeCenter.y
+            }
+            
+            context.setFillColor(NSColor.systemGray.withAlphaComponent(0.7).cgColor)
+            for n in nodes {
+                let r = CGRect(
+                    x: n.nodeCenter.x - nodeRadiusW,
+                    y: n.nodeCenter.y - nodeRadiusW,
+                    width: nodeRadiusW * 2,
+                    height: nodeRadiusW * 2
+                )
+                context.fillEllipse(in: r)
+            }
+            
+            context.restoreGState()
+        }
+        
         // 虚拟化渲染统计
         var visibleCount = 0
         var skippedCount = 0
@@ -3748,8 +4050,12 @@ class EventListDrawViewMac: NSView {
         for (displayIndex, item) in displayItems.enumerated() {
             guard displayIndex < displayBaseMinY.count else { break }
             let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex]
+            let indentX: CGFloat = {
+                if case .record(let recordIndex) = item { return indentWorld(for: recordIndex) }
+                return 0
+            }()
             let itemRect = CGRect(
-                x: drawingBounds.minX + 12,
+                x: drawingBounds.minX + 12 + indentX,
                 y: itemMinY,
                 width: drawingBounds.width - 24,
                 height: displayItemHeight(item)
