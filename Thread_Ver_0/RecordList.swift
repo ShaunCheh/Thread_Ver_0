@@ -10,6 +10,9 @@ import SwiftUI
 /// RecordList - 从文件加载并显示Record列表
 struct RecordList: View {
     @ObservedObject var config = Config.shared
+
+    /// EventList 缩放持久化（10%~200% 由底层回弹约束）
+    @AppStorage("eventlist_zoom_scale") private var storedEventListZoomScale: Double = 1.0
     
     @State private var records: [Record] = []
     @State private var threads: [Thread] = []
@@ -34,6 +37,13 @@ struct RecordList: View {
             
             return threadOK && typeOK
         }
+    }
+
+    private var eventListZoomScaleBinding: Binding<CGFloat> {
+        Binding<CGFloat>(
+            get: { CGFloat(storedEventListZoomScale) },
+            set: { storedEventListZoomScale = Double($0) }
+        )
     }
     
     var body: some View {
@@ -119,23 +129,42 @@ struct RecordList: View {
                     let safeArea = geometry.safeAreaInsets
                     let availableWidth = geometry.size.width - safeArea.leading - safeArea.trailing
                     let availableHeight = geometry.size.height// - safeArea.top - safeArea.bottom
-                    // 显示EventList
-                    #if os(iOS)
-                    EventList(records: filteredRecords, height: availableHeight,scrollMultiplier: 1.0)  // iOS: 触摸手势，1:1 响应
-                    #elseif os(macOS)
-                    EventList(records: filteredRecords, scrollMultiplier: 10.0) // macOS: 触摸板/滚轮，10倍放大
-                    #endif
-                        // .onAppear {
-                        //     Debugger.log("📐 屏幕尺寸信息:")
-                        //     Debugger.log("  - 总宽度: \(geometry.size.width)")
-                        //     Debugger.log("  - 总高度: \(geometry.size.height)")
-                        //     Debugger.log("  - Safe Area 上: \(safeArea.top)")
-                        //     Debugger.log("  - Safe Area 下: \(safeArea.bottom)")
-                        //     Debugger.log("  - Safe Area 左: \(safeArea.leading)")
-                        //     Debugger.log("  - Safe Area 右: \(safeArea.trailing)")
-                        //     Debugger.log("  - 可用宽度: \(availableWidth)")
-                        //     Debugger.log("  - 可用高度: \(availableHeight)")
-                        // }
+                    
+                    ZStack(alignment: .topTrailing) {
+                        // 显示 EventList（画布缩放）
+                        #if os(iOS)
+                        EventList(
+                            records: filteredRecords,
+                            height: availableHeight,
+                            scrollMultiplier: 1.0, // iOS: 触摸手势，1:1 响应
+                            zoomScale: eventListZoomScaleBinding
+                        )
+                        #elseif os(macOS)
+                        EventList(
+                            records: filteredRecords,
+                            height: availableHeight,
+                            scrollMultiplier: 10.0, // macOS: 触摸板/滚轮，10倍放大
+                            zoomScale: eventListZoomScaleBinding
+                        )
+                        #endif
+                        
+                        // 缩放 HUD：百分比 + 复位
+                        HStack(spacing: 10) {
+                            Text("\(Int((storedEventListZoomScale * 100).rounded()))%")
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundColor(.secondary)
+                            
+                            Button("复位") {
+                                storedEventListZoomScale = 1.0
+                            }
+                            .font(.caption)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        .padding(.trailing, 12)
+                        .padding(.top, 8)
+                    }
                 }
             }
         }

@@ -21,6 +21,7 @@ struct EventList: View {
     let height: CGFloat?                  // 可选的高度设置
     let showBorder: Bool                  // 是否显示边界
     let scrollMultiplier: CGFloat         // 滚动倍数（输入到列表移动的比例）
+    @Binding var zoomScale: CGFloat       // 画布缩放（可外部持久化）
     
     /// 图片预览状态
     @State private var previewImageItem: ImagePreviewItem? = nil
@@ -34,12 +35,14 @@ struct EventList: View {
     ///   - height: 可选的高度设置（nil 则使用视图 bounds 高度）
     ///   - showBorder: 是否显示边界，默认为 true
     ///   - scrollMultiplier: 滚动倍数，默认为 1.0（1单位输入 = 1单位滚动）
-    init(records: [Record], width: CGFloat? = nil, height: CGFloat? = nil, showBorder: Bool = true, scrollMultiplier: CGFloat = 1.0) {
+    ///   - zoomScale: 缩放比例（默认 1.0）；可用 @AppStorage 持久化
+    init(records: [Record], width: CGFloat? = nil, height: CGFloat? = nil, showBorder: Bool = true, scrollMultiplier: CGFloat = 1.0, zoomScale: Binding<CGFloat> = .constant(1.0)) {
         self.records = records
         self.width = width
         self.height = height
         self.showBorder = showBorder
         self.scrollMultiplier = scrollMultiplier
+        self._zoomScale = zoomScale
     }
     
     var body: some View {
@@ -50,6 +53,7 @@ struct EventList: View {
             height: height,
             showBorder: showBorder,
             scrollMultiplier: scrollMultiplier,
+            zoomScale: $zoomScale,
             previewImageItem: $previewImageItem,
             editingRecord: $editingRecord
         )
@@ -79,7 +83,7 @@ struct EventList: View {
             }
         }
         #elseif os(macOS)
-        EventListViewMacOS(records: records, width: width, height: 500, showBorder: showBorder, scrollMultiplier: scrollMultiplier)
+        EventListViewMacOS(records: records, width: width, height: height ?? 500, showBorder: showBorder, scrollMultiplier: scrollMultiplier, zoomScale: $zoomScale)
             .onAppear {
                 Debugger.log("📋 EventList显示(macOS)，记录数: \(records.count)")
                 Debugger.log("📋 宽度: \(width.map { "\($0)" } ?? "自动")")
@@ -106,8 +110,22 @@ struct EventListViewiOS: UIViewRepresentable {
     let height: CGFloat?
     let showBorder: Bool
     let scrollMultiplier: CGFloat
+    @Binding var zoomScale: CGFloat
     @Binding var previewImageItem: ImagePreviewItem?
     @Binding var editingRecord: Record?
+
+    final class Coordinator {
+        var zoomScale: Binding<CGFloat>
+        var isApplyingFromSwiftUI: Bool = false
+
+        init(zoomScale: Binding<CGFloat>) {
+            self.zoomScale = zoomScale
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(zoomScale: $zoomScale)
+    }
     
     func makeUIView(context: Context) -> EventListDrawView {
         let view = EventListDrawView()
@@ -131,6 +149,14 @@ struct EventListViewiOS: UIViewRepresentable {
             Debugger.log("🟠 EventList: onEditCircleTap fired for uuid=\(record.uuid)")
             DispatchQueue.main.async {
                 self.editingRecord = record
+            }
+        }
+
+        view.onZoomScaleChanged = { newScale in
+            // 回写到 SwiftUI（避免 updateUIView 设置时形成回环）
+            guard !context.coordinator.isApplyingFromSwiftUI else { return }
+            DispatchQueue.main.async {
+                context.coordinator.zoomScale.wrappedValue = newScale
             }
         }
         
@@ -157,6 +183,13 @@ struct EventListViewiOS: UIViewRepresentable {
             DispatchQueue.main.async {
                 self.editingRecord = record
             }
+        }
+
+        // SwiftUI -> 原生视图：外部复位/持久化恢复时应用缩放
+        if abs(uiView.zoomScale - zoomScale) > 0.0005 {
+            context.coordinator.isApplyingFromSwiftUI = true
+            uiView.setZoomScaleFromExternal(zoomScale, animated: true)
+            context.coordinator.isApplyingFromSwiftUI = false
         }
         
         uiView.setNeedsDisplay()  // 触发重绘
@@ -464,6 +497,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         clampOffsetsToBounds()
         pinnedTopIndices = computePinnedTopCandidates()
         pinnedBottomIndices = computePinnedBottomCandidates()
+        onZoomScaleChanged?(zoomScale)
         setNeedsDisplay()
     }
 
@@ -757,6 +791,28 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     // 图片圆圈点击回调：传递所有图片IDs和当前索引
     var onImageCircleTap: (([String], Int) -> Void)?
     var onEditCircleTap: ((Record) -> Void)?
+    var onZoomScaleChanged: ((CGFloat) -> Void)?
+
+    /// 外部设置缩放（例如 SwiftUI 复位/持久化恢复）
+    func setZoomScaleFromExternal(_ scale: CGFloat, animated: Bool) {
+        let target = max(minZoomScale, min(maxZoomScale, scale))
+        let anchor = CGPoint(x: bounds.midX, y: bounds.midY)
+        let anchorWorld = screenToWorld(anchor)
+        stopDeceleration()
+        stopZoomAnimation()
+        if animated {
+            zoomAnimStartTime = CACurrentMediaTime()
+            zoomAnimFromScale = zoomScale
+            zoomAnimToScale = target
+            zoomAnimAnchorScreen = anchor
+            zoomAnimAnchorWorld = anchorWorld
+            let link = CADisplayLink(target: self, selector: #selector(stepZoomBounce(_:)))
+            link.add(to: .main, forMode: .common)
+            zoomDisplayLink = link
+        } else {
+            setZoomScaleKeepingAnchor(target, anchorScreen: anchor, anchorWorld: anchorWorld)
+        }
+    }
     
     // 滚动偏移量（向上滚动时增加）
     var contentOffset: CGFloat = 0 {
@@ -2313,6 +2369,20 @@ struct EventListViewMacOS: NSViewRepresentable {
     let height: CGFloat?
     let showBorder: Bool
     let scrollMultiplier: CGFloat
+    @Binding var zoomScale: CGFloat
+    
+    final class Coordinator {
+        var zoomScale: Binding<CGFloat>
+        var isApplyingFromSwiftUI: Bool = false
+        
+        init(zoomScale: Binding<CGFloat>) {
+            self.zoomScale = zoomScale
+        }
+    }
+    
+    func makeCoordinator() -> Coordinator {
+        Coordinator(zoomScale: $zoomScale)
+    }
     
     func makeNSView(context: Context) -> EventListDrawViewMac {
         let view = EventListDrawViewMac()
@@ -2321,6 +2391,12 @@ struct EventListViewMacOS: NSViewRepresentable {
         view.customHeight = height
         view.showBorder = showBorder
         view.scrollMultiplier = scrollMultiplier
+        view.onZoomScaleChanged = { newScale in
+            guard !context.coordinator.isApplyingFromSwiftUI else { return }
+            DispatchQueue.main.async {
+                context.coordinator.zoomScale.wrappedValue = newScale
+            }
+        }
         
         // 不在这里设置第一响应者，而是在 viewDidMoveToWindow 中处理
         
@@ -2333,6 +2409,12 @@ struct EventListViewMacOS: NSViewRepresentable {
         nsView.customHeight = height
         nsView.showBorder = showBorder
         nsView.scrollMultiplier = scrollMultiplier
+        
+        if abs(nsView.zoomScale - zoomScale) > 0.0005 {
+            context.coordinator.isApplyingFromSwiftUI = true
+            nsView.setZoomScaleFromExternal(zoomScale, animated: true)
+            context.coordinator.isApplyingFromSwiftUI = false
+        }
         nsView.needsDisplay = true  // 触发重绘
     }
 }
@@ -2341,11 +2423,12 @@ struct EventListViewMacOS: NSViewRepresentable {
 /// 功能：在一个 NSView 中批量绘制所有 EventEntity，支持手动滚动
 class EventListDrawViewMac: NSView {
     // MARK: - Zoom / World coordinates (macOS)
-    private var zoomScale: CGFloat = 1.0
+    fileprivate private(set) var zoomScale: CGFloat = 1.0
     private let minZoomScale: CGFloat = 0.10
     private let maxZoomScale: CGFloat = 2.00
     private var isMagnifying: Bool = false
     private var contentOffsetX: CGFloat = 0
+    var onZoomScaleChanged: ((CGFloat) -> Void)? = nil
 
     private var zoomTimer: Timer? = nil
     private var zoomAnimStartTime: TimeInterval = 0
@@ -2411,7 +2494,28 @@ class EventListDrawViewMac: NSView {
         contentOffsetX = anchorWorld.x - anchorScreen.x / zoomScale
         contentOffset = anchorWorld.y - anchorScreen.y / zoomScale
         clampOffsetsToBounds()
+        onZoomScaleChanged?(zoomScale)
         needsDisplay = true
+    }
+
+    /// 外部设置缩放（例如 SwiftUI 复位/持久化恢复）
+    func setZoomScaleFromExternal(_ scale: CGFloat, animated: Bool) {
+        let target = max(minZoomScale, min(maxZoomScale, scale))
+        let anchor = CGPoint(x: bounds.midX, y: bounds.midY)
+        let anchorWorld = screenToWorld(anchor)
+        stopZoomTimer()
+        if animated {
+            zoomAnimStartTime = Date.timeIntervalSinceReferenceDate
+            zoomAnimFromScale = zoomScale
+            zoomAnimToScale = target
+            zoomAnimAnchorScreen = anchor
+            zoomAnimAnchorWorld = anchorWorld
+            zoomTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+                self?.stepZoomBounce()
+            }
+        } else {
+            setZoomScaleKeepingAnchor(target, anchorScreen: anchor, anchorWorld: anchorWorld)
+        }
     }
 
     private func startZoomBounceIfNeeded(anchorScreen: CGPoint) {
