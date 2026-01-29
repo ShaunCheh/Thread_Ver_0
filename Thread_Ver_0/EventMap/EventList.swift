@@ -246,6 +246,12 @@ class ScrollResponder: TouchResponder {
     func handleMove(touch: UITouch, in view: UIView) {
         guard let scrollView = scrollView else { return }
 
+        // 缩放手势进行中：禁止滚动，但同步位置信息避免抬手后跳变
+        if scrollView.isPinching {
+            synchronizePosition(with: touch, in: view)
+            return
+        }
+
         let timestamp = touch.timestamp
         let currentY = touch.location(in: view).y
         let deltaY = currentY - lastY
@@ -255,7 +261,8 @@ class ScrollResponder: TouchResponder {
 
         // 更新 contentOffset
         let oldOffset = scrollView.contentOffset
-        scrollView.contentOffset -= deltaY * scrollView.scrollMultiplier
+        // “屏幕像素滚动”语义：屏幕输入 deltaY(px) -> 世界位移 deltaWorld = deltaY / scale
+        scrollView.contentOffset -= (deltaY * scrollView.scrollMultiplier) / scrollView.zoomScale
         let newOffset = scrollView.contentOffset
 
         // 更新锚定状态：决定顶部/底部固定
@@ -294,6 +301,8 @@ class ScrollResponder: TouchResponder {
     }
 
     func handleEnd(touch: UITouch) {
+        // 缩放手势期间不启动惯性
+        if scrollView?.isPinching == true { return }
         // 根据最近采样估算抬手瞬间速度，交由视图在合适时机启动惯性
         let v0 = estimateReleaseVelocity()
         scrollView?.pendingInertiaVelocity = v0
@@ -330,7 +339,51 @@ class ScrollResponder: TouchResponder {
 
 /// iOS平台：自定义绘制视图
 /// 功能：在一个 UIView 中批量绘制所有 EventEntity，支持手动滚动（多点触摸）
-class EventListDrawView: UIView {
+class EventListDrawView: UIView, UIGestureRecognizerDelegate {
+    // MARK: - Zoom / World coordinates (iOS)
+    /// 当前缩放比例（1.0=100%）
+    fileprivate private(set) var zoomScale: CGFloat = 1.0
+    private let minZoomScale: CGFloat = 0.10
+    private let maxZoomScale: CGFloat = 2.00
+    fileprivate private(set) var isPinching: Bool = false
+
+    /// 水平世界偏移（允许随捏合锚点变化；不提供水平滚动输入）
+    private var contentOffsetX: CGFloat = 0
+
+    private var pinchStartScale: CGFloat = 1.0
+    private var pinchStartOffset: CGPoint = .zero     // (x: contentOffsetX, y: contentOffset)
+    private var pinchAnchorScreen: CGPoint = .zero
+    private var pinchAnchorWorld: CGPoint = .zero
+
+    private var zoomDisplayLink: CADisplayLink? = nil
+    private var zoomAnimStartTime: CFTimeInterval = 0
+    private let zoomAnimDuration: CFTimeInterval = 0.28
+    private var zoomAnimFromScale: CGFloat = 1.0
+    private var zoomAnimToScale: CGFloat = 1.0
+    private var zoomAnimAnchorScreen: CGPoint = .zero
+    private var zoomAnimAnchorWorld: CGPoint = .zero
+
+    private lazy var pinchRecognizer: UIPinchGestureRecognizer = {
+        let r = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        r.cancelsTouchesInView = true
+        r.delegate = self
+        return r
+    }()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        commonInit()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        commonInit()
+    }
+
+    private func commonInit() {
+        addGestureRecognizer(pinchRecognizer)
+    }
+
     // MARK: - Inertia (iOS)
     /// ScrollResponder 抬手估算的初速度（pt/s，contentOffset 方向：向上滚动为正）
     fileprivate var pendingInertiaVelocity: CGFloat = 0
@@ -348,6 +401,147 @@ class EventListDrawView: UIView {
         inertiaVelocity = 0
         lastInertiaTimestamp = nil
         pendingInertiaVelocity = 0
+    }
+
+    private func stopZoomAnimation() {
+        zoomDisplayLink?.invalidate()
+        zoomDisplayLink = nil
+    }
+
+    private func viewportScreenSize() -> CGSize {
+        CGSize(width: customWidth ?? bounds.width, height: customHeight ?? bounds.height)
+    }
+
+    private func viewportWorldSize() -> CGSize {
+        let screen = viewportScreenSize()
+        let s = max(zoomScale, 0.0001)
+        return CGSize(width: screen.width / s, height: screen.height / s)
+    }
+
+    private func screenToWorld(_ p: CGPoint) -> CGPoint {
+        let s = max(zoomScale, 0.0001)
+        return CGPoint(x: contentOffsetX + p.x / s, y: contentOffset + p.y / s)
+    }
+
+    private func clampOffsetsToBounds() {
+        // Y：世界坐标滚动边界
+        let maxOffsetY = max(0, calculateTotalHeight() - viewportWorldSize().height)
+        if contentOffset > maxOffsetY { contentOffset = maxOffsetY }
+        if contentOffset < 0 { contentOffset = 0 }
+
+        // X：仅用于缩放锚点保持；不开放水平滚动。内容世界宽度固定为 scale=1 的视口宽
+        let viewportW = viewportScreenSize().width
+        let viewportWorldW = viewportWorldSize().width
+        let contentWorldW = viewportW
+        if contentWorldW >= viewportWorldW {
+            let minX: CGFloat = 0
+            let maxX: CGFloat = contentWorldW - viewportWorldW
+            contentOffsetX = max(minX, min(contentOffsetX, maxX))
+        } else {
+            // 内容比视口窄：默认居中（严格几何缩放时留白也是世界的一部分）
+            contentOffsetX = (contentWorldW - viewportWorldW) / 2
+        }
+    }
+
+    private func rubberBandScale(_ raw: CGFloat) -> CGFloat {
+        if raw < minZoomScale {
+            let excess = minZoomScale - raw
+            let rubber = excess / (1 + excess * 6.0)
+            return minZoomScale - rubber
+        }
+        if raw > maxZoomScale {
+            let excess = raw - maxZoomScale
+            let rubber = excess / (1 + excess * 6.0)
+            return maxZoomScale + rubber
+        }
+        return raw
+    }
+
+    private func setZoomScaleKeepingAnchor(_ newScale: CGFloat, anchorScreen: CGPoint, anchorWorld: CGPoint) {
+        zoomScale = max(0.0001, newScale)
+        contentOffsetX = anchorWorld.x - anchorScreen.x / zoomScale
+        contentOffset = anchorWorld.y - anchorScreen.y / zoomScale
+        clampOffsetsToBounds()
+        pinnedTopIndices = computePinnedTopCandidates()
+        pinnedBottomIndices = computePinnedBottomCandidates()
+        setNeedsDisplay()
+    }
+
+    private func startZoomBounceIfNeeded(anchorScreen: CGPoint) {
+        let target = max(minZoomScale, min(maxZoomScale, zoomScale))
+        guard abs(target - zoomScale) > 0.0005 else { return }
+
+        stopZoomAnimation()
+        zoomAnimStartTime = CACurrentMediaTime()
+        zoomAnimFromScale = zoomScale
+        zoomAnimToScale = target
+        zoomAnimAnchorScreen = anchorScreen
+        zoomAnimAnchorWorld = screenToWorld(anchorScreen)
+
+        let link = CADisplayLink(target: self, selector: #selector(stepZoomBounce(_:)))
+        link.add(to: .main, forMode: .common)
+        zoomDisplayLink = link
+    }
+
+    @objc private func stepZoomBounce(_ link: CADisplayLink) {
+        let elapsed = max(0, link.timestamp - zoomAnimStartTime)
+        let t = max(0, min(1, elapsed / zoomAnimDuration))
+
+        // 欠阻尼 step response（轻微回弹）
+        let zeta: CGFloat = 0.82
+        let omega0: CGFloat = 14.0
+        let wd = omega0 * sqrt(max(0.0001, 1 - zeta * zeta))
+        let tt = CGFloat(elapsed)
+        let expTerm = exp(-zeta * omega0 * tt)
+        let c = cos(wd * tt)
+        let s = sin(wd * tt)
+        let inv = zeta / sqrt(max(0.0001, 1 - zeta * zeta))
+        let step = 1 - expTerm * (c + inv * s)
+
+        let scaleNow = zoomAnimFromScale + (zoomAnimToScale - zoomAnimFromScale) * step
+        setZoomScaleKeepingAnchor(scaleNow, anchorScreen: zoomAnimAnchorScreen, anchorWorld: zoomAnimAnchorWorld)
+
+        if t >= 1 {
+            stopZoomAnimation()
+            setZoomScaleKeepingAnchor(zoomAnimToScale, anchorScreen: zoomAnimAnchorScreen, anchorWorld: zoomAnimAnchorWorld)
+        }
+    }
+
+    @objc private func handlePinch(_ r: UIPinchGestureRecognizer) {
+        let anchor = r.location(in: self)
+        switch r.state {
+        case .began:
+            stopDeceleration()
+            stopZoomAnimation()
+            isPinching = true
+            pinchStartScale = zoomScale
+            pinchStartOffset = CGPoint(x: contentOffsetX, y: contentOffset)
+            pinchAnchorScreen = anchor
+            pinchAnchorWorld = screenToWorld(anchor)
+
+            // 缩放时禁止滚动：清空触摸响应者（避免 ScrollResponder 继续推进）
+            touchResponders.removeAll()
+            latestTouchPositions.removeAll()
+        case .changed:
+            let raw = pinchStartScale * r.scale
+            let rubber = rubberBandScale(raw)
+            setZoomScaleKeepingAnchor(rubber, anchorScreen: pinchAnchorScreen, anchorWorld: pinchAnchorWorld)
+        case .ended, .cancelled, .failed:
+            isPinching = false
+            startZoomBounceIfNeeded(anchorScreen: anchor)
+        default:
+            break
+        }
+    }
+
+    // MARK: - UIGestureRecognizerDelegate
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        // 正在连线/圆圈交互时，禁止进入 pinch（避免状态冲突）
+        if gestureRecognizer === pinchRecognizer {
+            if linkingState != nil { return false }
+            if touchResponders.values.contains(where: { $0 is CircleResponder }) { return false }
+        }
+        return true
     }
     
     private func startDecelerationIfNeeded() {
@@ -493,7 +687,8 @@ class EventListDrawView: UIView {
               displayIndex < displayBaseMinY.count else { return nil }
         guard case .record = displayItems[displayIndex] else { return nil }
         
-        let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex] - offset
+        // 世界坐标：行的自然 y 不随滚动偏移变化（滚动通过 contentOffset + CTM 平移实现）
+        let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex]
         return CGRect(
             x: drawingBounds.minX + 12,
             y: itemMinY,
@@ -566,7 +761,8 @@ class EventListDrawView: UIView {
     // 滚动偏移量（向上滚动时增加）
     var contentOffset: CGFloat = 0 {
         didSet {
-            let maxOffset = max(0, calculateTotalHeight() - (customHeight ?? bounds.height))
+            // 世界坐标滚动边界：maxOffset = totalHeightWorld - viewportWorldHeight
+            let maxOffset = max(0, calculateTotalHeight() - viewportWorldSize().height)
             contentOffset = max(0, min(contentOffset, maxOffset))
             // 滚动期间动态更新顶部/底部堆叠集合
             pinnedTopIndices = computePinnedTopCandidates()
@@ -595,6 +791,7 @@ class EventListDrawView: UIView {
         let drawingWidth = customWidth ?? bounds.width
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+        let worldPoint = screenToWorld(point)
         
         // 优先检测：若存在顶部/底部堆叠或单锚并贴边，使用固定 rect 的绿圈命中
         do {
@@ -604,8 +801,8 @@ class EventListDrawView: UIView {
                     let pinnedRect = anchoredPinnedRect(in: drawingBounds, stackOffset: stackIdx)
                     let circleCenterX = pinnedRect.maxX - circleRadius - 8
                     let circleCenterY = pinnedRect.midY
-                    let dx = point.x - circleCenterX
-                    let dy = point.y - circleCenterY
+                    let dx = worldPoint.x - circleCenterX
+                    let dy = worldPoint.y - circleCenterY
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
                 }
             }
@@ -614,8 +811,8 @@ class EventListDrawView: UIView {
                     let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackIdx)
                     let circleCenterX = pinnedRect.maxX - circleRadius - 8
                     let circleCenterY = pinnedRect.midY
-                    let dx = point.x - circleCenterX
-                    let dy = point.y - circleCenterY
+                    let dx = worldPoint.x - circleCenterX
+                    let dy = worldPoint.y - circleCenterY
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
                 }
             }
@@ -623,14 +820,14 @@ class EventListDrawView: UIView {
                 let pinnedRect = anchoredPinnedRect(in: drawingBounds)
                 let circleCenterX = pinnedRect.maxX - circleRadius - 8
                 let circleCenterY = pinnedRect.midY
-                let dx = point.x - circleCenterX
-                let dy = point.y - circleCenterY
+                let dx = worldPoint.x - circleCenterX
+                let dy = worldPoint.y - circleCenterY
                 if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
             }
         }
 
         let circleRadius: CGFloat = 12  // 与绘制时的半径保持一致
-        let contentY = point.y + contentOffset - drawingBounds.minY
+        let contentY = worldPoint.y - drawingBounds.minY
         guard let displayIndex = displayIndexAtContentY(contentY),
               displayIndex < displayItems.count,
               displayIndex < displayBaseMinY.count else { return nil }
@@ -649,8 +846,8 @@ class EventListDrawView: UIView {
         let circleCenterX = itemRect.maxX - circleRadius - 8
         let circleCenterY = itemRect.midY
         
-        let dx = point.x - circleCenterX
-        let dy = point.y - circleCenterY
+        let dx = worldPoint.x - circleCenterX
+        let dy = worldPoint.y - circleCenterY
         return (dx*dx + dy*dy) <= circleRadius*circleRadius ? recordIndex : nil
     }
 
@@ -659,6 +856,7 @@ class EventListDrawView: UIView {
         let drawingWidth = customWidth ?? bounds.width
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+        let worldPoint = screenToWorld(point)
 
         // 优先检测：若存在顶部/底部堆叠或单锚并贴边，使用固定 rect 的红圈命中
         do {
@@ -671,8 +869,8 @@ class EventListDrawView: UIView {
                     let greenCenterY = pinnedRect.midY
                     let redCenterX = greenCenterX - (2 * circleRadius + spacing)
                     let redCenterY = greenCenterY
-                    let dx = point.x - redCenterX
-                    let dy = point.y - redCenterY
+                    let dx = worldPoint.x - redCenterX
+                    let dy = worldPoint.y - redCenterY
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
                 }
             }
@@ -683,8 +881,8 @@ class EventListDrawView: UIView {
                     let greenCenterY = pinnedRect.midY
                     let redCenterX = greenCenterX - (2 * circleRadius + spacing)
                     let redCenterY = greenCenterY
-                    let dx = point.x - redCenterX
-                    let dy = point.y - redCenterY
+                    let dx = worldPoint.x - redCenterX
+                    let dy = worldPoint.y - redCenterY
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
                 }
             }
@@ -694,15 +892,15 @@ class EventListDrawView: UIView {
                 let greenCenterY = pinnedRect.midY
                 let redCenterX = greenCenterX - (2 * circleRadius + spacing)
                 let redCenterY = greenCenterY
-                let dx = point.x - redCenterX
-                let dy = point.y - redCenterY
+                let dx = worldPoint.x - redCenterX
+                let dy = worldPoint.y - redCenterY
                 if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
             }
         }
 
         let circleRadius: CGFloat = 12  // 红圈半径与绿圈一致
         let spacing: CGFloat = 8        // 红圈与绿圈之间的间距
-        let contentY = point.y + contentOffset - drawingBounds.minY
+        let contentY = worldPoint.y - drawingBounds.minY
         guard let displayIndex = displayIndexAtContentY(contentY),
               displayIndex < displayItems.count,
               displayIndex < displayBaseMinY.count else { return nil }
@@ -722,8 +920,8 @@ class EventListDrawView: UIView {
         let redCenterX = greenCenterX - (2 * circleRadius + spacing)
         let redCenterY = greenCenterY
         
-        let dx = point.x - redCenterX
-        let dy = point.y - redCenterY
+        let dx = worldPoint.x - redCenterX
+        let dy = worldPoint.y - redCenterY
         return (dx*dx + dy*dy) <= circleRadius*circleRadius ? recordIndex : nil
     }
     
@@ -732,6 +930,7 @@ class EventListDrawView: UIView {
         let drawingWidth = customWidth ?? bounds.width
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+        let worldPoint = screenToWorld(point)
         
         do {
             let circleRadius: CGFloat = 12
@@ -743,8 +942,8 @@ class EventListDrawView: UIView {
                     let greenCenterY = pinnedRect.midY
                     let redCenterX = greenCenterX - (2 * circleRadius + spacing)
                     let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
-                    let dx = point.x - orangeCenterX
-                    let dy = point.y - greenCenterY
+                    let dx = worldPoint.x - orangeCenterX
+                    let dy = worldPoint.y - greenCenterY
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
                 }
             }
@@ -755,8 +954,8 @@ class EventListDrawView: UIView {
                     let greenCenterY = pinnedRect.midY
                     let redCenterX = greenCenterX - (2 * circleRadius + spacing)
                     let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
-                    let dx = point.x - orangeCenterX
-                    let dy = point.y - greenCenterY
+                    let dx = worldPoint.x - orangeCenterX
+                    let dy = worldPoint.y - greenCenterY
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
                 }
             }
@@ -766,15 +965,15 @@ class EventListDrawView: UIView {
                 let greenCenterY = pinnedRect.midY
                 let redCenterX = greenCenterX - (2 * circleRadius + spacing)
                 let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
-                let dx = point.x - orangeCenterX
-                let dy = point.y - greenCenterY
+                let dx = worldPoint.x - orangeCenterX
+                let dy = worldPoint.y - greenCenterY
                 if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
             }
         }
         
         let circleRadius: CGFloat = 12
         let spacing: CGFloat = 8
-        let contentY = point.y + contentOffset - drawingBounds.minY
+        let contentY = worldPoint.y - drawingBounds.minY
         guard let displayIndex = displayIndexAtContentY(contentY),
               displayIndex < displayItems.count,
               displayIndex < displayBaseMinY.count else { return nil }
@@ -793,8 +992,8 @@ class EventListDrawView: UIView {
         let redCenterX = greenCenterX - (2 * circleRadius + spacing)
         let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
         
-        let dx = point.x - orangeCenterX
-        let dy = point.y - greenCenterY
+        let dx = worldPoint.x - orangeCenterX
+        let dy = worldPoint.y - greenCenterY
         return (dx*dx + dy*dy) <= circleRadius*circleRadius ? recordIndex : nil
     }
     
@@ -804,6 +1003,7 @@ class EventListDrawView: UIView {
         let drawingWidth = customWidth ?? bounds.width
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+        let worldPoint = screenToWorld(point)
 
         // 优先检测：若存在顶部/底部堆叠或单锚并贴边，使用固定 rect 的蓝圈命中
         do {
@@ -821,8 +1021,8 @@ class EventListDrawView: UIView {
                     let redCenterX = greenCenterX - (2 * circleRadius + spacing)
                     let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
                     let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
-                    let dx = point.x - blueCenterX
-                    let dy = point.y - greenCenterY
+                    let dx = worldPoint.x - blueCenterX
+                    let dy = worldPoint.y - greenCenterY
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
                 }
             }
@@ -837,8 +1037,8 @@ class EventListDrawView: UIView {
                     let redCenterX = greenCenterX - (2 * circleRadius + spacing)
                     let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
                     let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
-                    let dx = point.x - blueCenterX
-                    let dy = point.y - greenCenterY
+                    let dx = worldPoint.x - blueCenterX
+                    let dy = worldPoint.y - greenCenterY
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
                 }
             }
@@ -852,15 +1052,15 @@ class EventListDrawView: UIView {
                 let redCenterX = greenCenterX - (2 * circleRadius + spacing)
                 let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
                 let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
-                let dx = point.x - blueCenterX
-                let dy = point.y - greenCenterY
+                let dx = worldPoint.x - blueCenterX
+                let dy = worldPoint.y - greenCenterY
                 if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
             }
         }
 
         let circleRadius: CGFloat = 12
         let spacing: CGFloat = 8
-        let contentY = point.y + contentOffset - drawingBounds.minY
+        let contentY = worldPoint.y - drawingBounds.minY
         guard let displayIndex = displayIndexAtContentY(contentY),
               displayIndex < displayItems.count,
               displayIndex < displayBaseMinY.count else { return nil }
@@ -884,8 +1084,8 @@ class EventListDrawView: UIView {
         let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
         let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
         
-        let dx = point.x - blueCenterX
-        let dy = point.y - greenCenterY
+        let dx = worldPoint.x - blueCenterX
+        let dy = worldPoint.y - greenCenterY
         return (dx*dx + dy*dy) <= circleRadius*circleRadius ? recordIndex : nil
     }
 
@@ -972,7 +1172,8 @@ class EventListDrawView: UIView {
         guard !selectedIndices.isEmpty else { return [] }
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
-        let topY = drawingBounds.minY + edgePadding
+        // 世界坐标阈值：顶部内边距在世界中固定为 contentOffset + edgePadding
+        let topY = contentOffset + edgePadding
         let stride = EventEntity.itemHeight + EventEntity.itemSpacing
         
         // 收集候选并按实际 position.top 升序排序（越靠上越先处理）
@@ -1003,7 +1204,8 @@ class EventListDrawView: UIView {
         guard !selectedIndices.isEmpty else { return [] }
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
-        let bottomY = drawingBounds.maxY - edgePadding
+        // 世界坐标阈值：底部内边距在世界中固定为 contentOffset + viewportWorldHeight - edgePadding
+        let bottomY = contentOffset + viewportWorldSize().height - edgePadding
         let stride = EventEntity.itemHeight + EventEntity.itemSpacing
         
         let candidates: [(idx: Int, maxY: CGFloat)] = selectedIndices.compactMap { idx in
@@ -1028,16 +1230,16 @@ class EventListDrawView: UIView {
 
     /// 创建或更新连线状态
     private func createLineState(for touch: UITouch, circleIndex: Int, point: CGPoint) {
-        circleLineStates[touch] = CircleLineState(circleIndex: circleIndex, touchPoint: point, lastHapticTargetIndex: nil)
+        circleLineStates[touch] = CircleLineState(circleIndex: circleIndex, touchPoint: screenToWorld(point), lastHapticTargetIndex: nil)
         setNeedsDisplay()
     }
 
     private func updateLineState(for touch: UITouch, point: CGPoint) {
         guard var state = circleLineStates[touch] else { return }
-        state.touchPoint = point
+        state.touchPoint = screenToWorld(point)
 
         // 检测是否进入了某一行的绿色圆圈区域（不包含源行）
-        if let enteredIndex = circleIndexAt(point: point), enteredIndex != state.circleIndex {
+        if let enteredIndex = circleIndexAt(worldPoint: state.touchPoint), enteredIndex != state.circleIndex {
             if state.lastHapticTargetIndex != enteredIndex {
                 // 首次进入该目标圆圈，触发触感反馈
                 let generator = UIImpactFeedbackGenerator(style: .medium)
@@ -1065,6 +1267,11 @@ class EventListDrawView: UIView {
     /// - Parameter point: 触点在本视图坐标系中的位置
     /// - Returns: 命中的行索引；未命中则为 nil
     private func indexAt(point: CGPoint) -> Int? {
+        indexAt(worldPoint: screenToWorld(point))
+    }
+
+    /// 世界坐标版本：用于缩放场景下的严格几何命中
+    private func indexAt(worldPoint: CGPoint) -> Int? {
         let drawingWidth = customWidth ?? bounds.width
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
@@ -1072,18 +1279,18 @@ class EventListDrawView: UIView {
         if !pinnedTopIndices.isEmpty {
             for (stackIdx, idx) in pinnedTopIndices.enumerated() {
                 let itemRect = anchoredPinnedRect(in: drawingBounds, stackOffset: stackIdx)
-                if itemRect.contains(point) { return idx }
+                if itemRect.contains(worldPoint) { return idx }
             }
         }
         // 底部堆叠命中
         if !pinnedBottomIndices.isEmpty {
             for (stackIdx, idx) in pinnedBottomIndices.enumerated() {
                 let itemRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackIdx)
-                if itemRect.contains(point) { return idx }
+                if itemRect.contains(worldPoint) { return idx }
             }
         }
 
-        let contentY = point.y + contentOffset - drawingBounds.minY
+        let contentY = worldPoint.y - drawingBounds.minY
         guard let displayIndex = displayIndexAtContentY(contentY),
               displayIndex < displayItems.count else { return nil }
         if case .record(let recordIndex) = displayItems[displayIndex] {
@@ -1132,6 +1339,11 @@ class EventListDrawView: UIView {
     /// - Parameter point: 触点位置（视图坐标系）
     /// - Returns: 命中的行索引（records 原始索引）；否则为 nil
     private func circleIndexAt(point: CGPoint) -> Int? {
+        circleIndexAt(worldPoint: screenToWorld(point))
+    }
+
+    /// 世界坐标版本：用于缩放场景下的严格几何命中
+    private func circleIndexAt(worldPoint: CGPoint) -> Int? {
         let drawingWidth = customWidth ?? bounds.width
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
@@ -1143,8 +1355,8 @@ class EventListDrawView: UIView {
             for (stackIdx, aIndex) in pinnedTopIndices.enumerated() {
                 let pinnedRect = anchoredPinnedRect(in: drawingBounds, stackOffset: stackIdx)
                 let center = CGPoint(x: pinnedRect.maxX - circleRadius - 8, y: pinnedRect.midY)
-                let dx = point.x - center.x
-                let dy = point.y - center.y
+                let dx = worldPoint.x - center.x
+                let dy = worldPoint.y - center.y
                 if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
             }
         }
@@ -1153,8 +1365,8 @@ class EventListDrawView: UIView {
             for (stackIdx, aIndex) in pinnedBottomIndices.enumerated() {
                 let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: stackIdx)
                 let center = CGPoint(x: pinnedRect.maxX - circleRadius - 8, y: pinnedRect.midY)
-                let dx = point.x - center.x
-                let dy = point.y - center.y
+                let dx = worldPoint.x - center.x
+                let dy = worldPoint.y - center.y
                 if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
             }
         }
@@ -1162,13 +1374,13 @@ class EventListDrawView: UIView {
         if let aIndex = anchoredIndex, anchoredEdge != .none {
             let pinnedRect = anchoredPinnedRect(in: drawingBounds)
             let center = CGPoint(x: pinnedRect.maxX - circleRadius - 8, y: pinnedRect.midY)
-            let dx = point.x - center.x
-            let dy = point.y - center.y
+            let dx = worldPoint.x - center.x
+            let dy = worldPoint.y - center.y
             if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
         }
 
         // 4) 常规（非固定）位置的圆圈命中检测（考虑日期 header 行）
-        let contentY = point.y + contentOffset - drawingBounds.minY
+        let contentY = worldPoint.y - drawingBounds.minY
         guard let displayIndex = displayIndexAtContentY(contentY),
               displayIndex < displayItems.count else { return nil }
         guard case .record(let recordIndex) = displayItems[displayIndex] else { return nil }
@@ -1181,8 +1393,8 @@ class EventListDrawView: UIView {
         
         guard let itemRect = contentRectForRecordIndex(recordIndex, in: drawingBounds, offset: contentOffset) else { return nil }
         let center = CGPoint(x: itemRect.maxX - circleRadius - 8, y: itemRect.midY)
-        let dx = point.x - center.x
-        let dy = point.y - center.y
+        let dx = worldPoint.x - center.x
+        let dy = worldPoint.y - center.y
         return (dx*dx + dy*dy) <= circleRadius*circleRadius ? recordIndex : nil
     }
     
@@ -1369,7 +1581,7 @@ class EventListDrawView: UIView {
                 // 在移除连线状态前，检查末端是否命中“另一行”的绿色圆圈
                 if let state = circleLineStates[touch] {
                     let endPoint = state.touchPoint
-                    if let hitIndex = circleIndexAt(point: endPoint), hitIndex != state.circleIndex {
+                    if let hitIndex = circleIndexAt(worldPoint: endPoint), hitIndex != state.circleIndex {
                         Debugger.log("🟡 [连线结束命中] 行: #\(hitIndex)")
                         // 命中另一行绿色圆圈：将 Edge 写入选中文件夹下的 edgeStore1.txt
                         let src = state.circleIndex
@@ -1485,12 +1697,14 @@ class EventListDrawView: UIView {
         
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
+        let topWorld = contentOffset
+        let bottomWorld = contentOffset + viewportWorldSize().height
         
         var visibleIndices: [Int] = []
         
         for (displayIndex, item) in displayItems.enumerated() {
             guard displayIndex < displayBaseMinY.count else { break }
-            let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex] - contentOffset
+            let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex]
             let itemRect = CGRect(
                 x: drawingBounds.minX + 12,
                 y: itemMinY,
@@ -1498,8 +1712,8 @@ class EventListDrawView: UIView {
                 height: displayItemHeight(item)
             )
             
-            if itemRect.minY > drawingBounds.maxY { break }
-            if itemRect.maxY < drawingBounds.minY { continue }
+            if itemRect.minY > bottomWorld { break }
+            if itemRect.maxY < topWorld { continue }
             
             if case .record(let recordIndex) = item {
                 visibleIndices.append(recordIndex)
@@ -1519,7 +1733,7 @@ class EventListDrawView: UIView {
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
 
-        // 计算该行在最新 offset 下的内容内位置
+        // 计算该行在内容世界坐标中的自然位置（不随 offset 变化）
         guard let rect = contentRectForRecordIndex(aIndex, in: drawingBounds, offset: newOffset) else {
             anchoredEdge = .none
             return
@@ -1527,26 +1741,14 @@ class EventListDrawView: UIView {
         let itemMinY = rect.minY
         let itemMaxY = rect.maxY
 
-        // 动态上边界：若顶部已有堆叠悬浮（红选），以其底边作为新的“上边界”
-        let baseTopEdge = drawingBounds.minY + edgePadding
-        let topEdge: CGFloat = {
-            if !pinnedTopIndices.isEmpty {
-                let underTopStackRect = anchoredPinnedRect(in: drawingBounds, stackOffset: pinnedTopIndices.count)
-                return underTopStackRect.minY
-            } else {
-                return baseTopEdge
-            }
-        }()
-        // 动态下边界：若底部已有堆叠悬浮（红选），以上方第一个槽位的底边作为新的“下边界”
-        let baseBottomEdge = drawingBounds.maxY - edgePadding
-        let bottomEdge: CGFloat = {
-            if !pinnedBottomIndices.isEmpty {
-                let aboveBottomStackRect = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: pinnedBottomIndices.count)
-                return aboveBottomStackRect.maxY
-            } else {
-                return baseBottomEdge
-            }
-        }()
+        // 以“世界坐标”判断：是否越过顶部/底部的动态边界
+        let stride = EventEntity.itemHeight + EventEntity.itemSpacing
+        let viewportHWorld = viewportWorldSize().height
+
+        // 顶部动态边界：contentOffset(newOffset) + edgePadding + 已堆叠高度
+        let topEdge = newOffset + edgePadding + CGFloat(pinnedTopIndices.count) * stride
+        // 底部动态边界：contentOffset(newOffset) + viewportHWorld - edgePadding - 已堆叠高度
+        let bottomEdge = newOffset + viewportHWorld - edgePadding - CGFloat(pinnedBottomIndices.count) * stride
         
         // 到达边缘则固定；在可见区域内部则不固定
         if itemMinY < topEdge { // 将要越过“动态上边缘”（若有堆叠则为堆叠底边）
@@ -1563,6 +1765,7 @@ class EventListDrawView: UIView {
 
     /// 计算锚定项被固定时的绘制 rect（顶/底）
     private func anchoredPinnedRect(in drawingBounds: CGRect) -> CGRect {
+        let viewportHWorld = viewportWorldSize().height
         let pinnedMinY: CGFloat
         switch anchoredEdge {
         case .top:
@@ -1570,18 +1773,18 @@ class EventListDrawView: UIView {
             if !pinnedTopIndices.isEmpty {
                 pinnedMinY = anchoredPinnedRect(in: drawingBounds, stackOffset: pinnedTopIndices.count).minY
             } else {
-                pinnedMinY = drawingBounds.minY + edgePadding
+                pinnedMinY = contentOffset + edgePadding
             }
         case .bottom:
             // 若底部已有堆叠悬浮，则将单锚（绿圈）放置在堆叠之上的第一个槽位，避免与堆叠重叠
             if !pinnedBottomIndices.isEmpty {
                 pinnedMinY = anchoredPinnedRectBottom(in: drawingBounds, stackOffset: pinnedBottomIndices.count).minY
             } else {
-                pinnedMinY = drawingBounds.maxY - edgePadding - EventEntity.itemHeight
+                pinnedMinY = contentOffset + viewportHWorld - edgePadding - EventEntity.itemHeight
             }
         case .none:
             // 不应调用；提供一个合理默认值
-            pinnedMinY = drawingBounds.minY + edgePadding
+            pinnedMinY = contentOffset + edgePadding
         }
         return CGRect(
             x: drawingBounds.minX + 12,
@@ -1592,7 +1795,7 @@ class EventListDrawView: UIView {
     }
     /// 顶部堆叠位置的绘制 rect（按 stackOffset 0,1,2... 逐条向下堆叠）
     private func anchoredPinnedRect(in drawingBounds: CGRect, stackOffset: Int) -> CGRect {
-        let pinnedMinY = drawingBounds.minY + edgePadding + CGFloat(stackOffset) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+        let pinnedMinY = contentOffset + edgePadding + CGFloat(stackOffset) * (EventEntity.itemHeight + EventEntity.itemSpacing)
         return CGRect(
             x: drawingBounds.minX + 12,
             y: pinnedMinY,
@@ -1602,7 +1805,8 @@ class EventListDrawView: UIView {
     }
     /// 底部堆叠位置的绘制 rect（按 stackOffset 0,1,2... 自底向上堆叠）
     private func anchoredPinnedRectBottom(in drawingBounds: CGRect, stackOffset: Int) -> CGRect {
-        let pinnedMinY = drawingBounds.maxY - edgePadding - EventEntity.itemHeight
+        let viewportHWorld = viewportWorldSize().height
+        let pinnedMinY = contentOffset + viewportHWorld - edgePadding - EventEntity.itemHeight
             - CGFloat(stackOffset) * (EventEntity.itemHeight + EventEntity.itemSpacing)
         return CGRect(
             x: drawingBounds.minX + 12,
@@ -1632,6 +1836,15 @@ class EventListDrawView: UIView {
         // 保存上下文状态并添加裁剪区域（防止超出边界绘制）
         context.saveGState()
         context.clip(to: drawingBounds)
+
+        // 世界窗口（用于虚拟化判断）
+        let topWorld = contentOffset
+        let bottomWorld = contentOffset + viewportWorldSize().height
+
+        // 进入世界坐标绘制：先缩放再平移，确保 screen = (world - origin) * scale
+        context.saveGState()
+        context.scaleBy(x: zoomScale, y: zoomScale)
+        context.translateBy(x: -contentOffsetX, y: -contentOffset)
         
         // 虚拟化渲染统计
         var visibleCount = 0
@@ -1640,7 +1853,7 @@ class EventListDrawView: UIView {
         // displayItems 自上而下：日期 Header（独立一行） + record 行（带圆圈）
         for (displayIndex, item) in displayItems.enumerated() {
             guard displayIndex < displayBaseMinY.count else { break }
-            let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex] - contentOffset
+            let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex]
             let itemHeight = displayItemHeight(item)
             let itemRect = CGRect(
                 x: drawingBounds.minX + 12,
@@ -1650,10 +1863,10 @@ class EventListDrawView: UIView {
             )
             
             // 提前退出：若当前 item 已完全超出底部，后续 item 都不可见
-            if itemRect.minY > drawingBounds.maxY { break }
+            if itemRect.minY > bottomWorld { break }
             
             // 虚拟化渲染：只绘制在可见区域内的 item
-            guard itemRect.maxY >= drawingBounds.minY && itemRect.minY <= drawingBounds.maxY else {
+            guard itemRect.maxY >= topWorld && itemRect.minY <= bottomWorld else {
                 skippedCount += 1
                 continue
             }
@@ -1990,7 +2203,7 @@ class EventListDrawView: UIView {
         if !circleLineStates.isEmpty {
             var highlightIndices = Set<Int>()
             for state in circleLineStates.values {
-                if let idx = indexAt(point: state.touchPoint), idx >= 0, idx < records.count, idx != state.circleIndex {
+                if let idx = indexAt(worldPoint: state.touchPoint), idx >= 0, idx < records.count, idx != state.circleIndex {
                     highlightIndices.insert(idx)
                 }
             }
@@ -2060,6 +2273,9 @@ class EventListDrawView: UIView {
             context.restoreGState()
         }
         
+        // 退出世界坐标变换（保留裁剪）
+        context.restoreGState()
+        
         // 恢复上下文状态（结束内容裁剪）
         context.restoreGState()
         
@@ -2124,6 +2340,120 @@ struct EventListViewMacOS: NSViewRepresentable {
 /// macOS平台：自定义绘制视图
 /// 功能：在一个 NSView 中批量绘制所有 EventEntity，支持手动滚动
 class EventListDrawViewMac: NSView {
+    // MARK: - Zoom / World coordinates (macOS)
+    private var zoomScale: CGFloat = 1.0
+    private let minZoomScale: CGFloat = 0.10
+    private let maxZoomScale: CGFloat = 2.00
+    private var isMagnifying: Bool = false
+    private var contentOffsetX: CGFloat = 0
+
+    private var zoomTimer: Timer? = nil
+    private var zoomAnimStartTime: TimeInterval = 0
+    private let zoomAnimDuration: TimeInterval = 0.28
+    private var zoomAnimFromScale: CGFloat = 1.0
+    private var zoomAnimToScale: CGFloat = 1.0
+    private var zoomAnimAnchorScreen: CGPoint = .zero
+    private var zoomAnimAnchorWorld: CGPoint = .zero
+
+    private func viewportScreenSize() -> CGSize {
+        CGSize(width: customWidth ?? bounds.width, height: customHeight ?? bounds.height)
+    }
+
+    private func viewportWorldSize() -> CGSize {
+        let s = max(zoomScale, 0.0001)
+        let screen = viewportScreenSize()
+        return CGSize(width: screen.width / s, height: screen.height / s)
+    }
+
+    private func screenToWorld(_ p: CGPoint) -> CGPoint {
+        let s = max(zoomScale, 0.0001)
+        return CGPoint(x: contentOffsetX + p.x / s, y: contentOffset + p.y / s)
+    }
+
+    private func clampOffsetsToBounds() {
+        let maxOffsetY = max(0, calculateTotalHeight() - viewportWorldSize().height)
+        if contentOffset > maxOffsetY { contentOffset = maxOffsetY }
+        if contentOffset < 0 { contentOffset = 0 }
+
+        let viewportW = viewportScreenSize().width
+        let viewportWorldW = viewportWorldSize().width
+        let contentWorldW = viewportW
+        if contentWorldW >= viewportWorldW {
+            let minX: CGFloat = 0
+            let maxX: CGFloat = contentWorldW - viewportWorldW
+            contentOffsetX = max(minX, min(contentOffsetX, maxX))
+        } else {
+            contentOffsetX = (contentWorldW - viewportWorldW) / 2
+        }
+    }
+
+    private func rubberBandScale(_ raw: CGFloat) -> CGFloat {
+        if raw < minZoomScale {
+            let excess = minZoomScale - raw
+            let rubber = excess / (1 + excess * 6.0)
+            return minZoomScale - rubber
+        }
+        if raw > maxZoomScale {
+            let excess = raw - maxZoomScale
+            let rubber = excess / (1 + excess * 6.0)
+            return maxZoomScale + rubber
+        }
+        return raw
+    }
+
+    private func stopZoomTimer() {
+        zoomTimer?.invalidate()
+        zoomTimer = nil
+    }
+
+    private func setZoomScaleKeepingAnchor(_ newScale: CGFloat, anchorScreen: CGPoint, anchorWorld: CGPoint) {
+        zoomScale = max(0.0001, newScale)
+        contentOffsetX = anchorWorld.x - anchorScreen.x / zoomScale
+        contentOffset = anchorWorld.y - anchorScreen.y / zoomScale
+        clampOffsetsToBounds()
+        needsDisplay = true
+    }
+
+    private func startZoomBounceIfNeeded(anchorScreen: CGPoint) {
+        let target = max(minZoomScale, min(maxZoomScale, zoomScale))
+        guard abs(target - zoomScale) > 0.0005 else { return }
+
+        stopZoomTimer()
+        zoomAnimStartTime = Date.timeIntervalSinceReferenceDate
+        zoomAnimFromScale = zoomScale
+        zoomAnimToScale = target
+        zoomAnimAnchorScreen = anchorScreen
+        zoomAnimAnchorWorld = screenToWorld(anchorScreen)
+
+        zoomTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            self?.stepZoomBounce()
+        }
+    }
+
+    private func stepZoomBounce() {
+        let now = Date.timeIntervalSinceReferenceDate
+        let elapsed = max(0, now - zoomAnimStartTime)
+        let t = max(0, min(1, elapsed / zoomAnimDuration))
+
+        let zeta: CGFloat = 0.82
+        let omega0: CGFloat = 14.0
+        let wd = omega0 * sqrt(max(0.0001, 1 - zeta * zeta))
+        let tt = CGFloat(elapsed)
+        let expTerm = exp(-zeta * omega0 * tt)
+        let c = cos(wd * tt)
+        let s = sin(wd * tt)
+        let inv = zeta / sqrt(max(0.0001, 1 - zeta * zeta))
+        let step = 1 - expTerm * (c + inv * s)
+
+        let scaleNow = zoomAnimFromScale + (zoomAnimToScale - zoomAnimFromScale) * step
+        setZoomScaleKeepingAnchor(scaleNow, anchorScreen: zoomAnimAnchorScreen, anchorWorld: zoomAnimAnchorWorld)
+
+        if t >= 1 {
+            stopZoomTimer()
+            setZoomScaleKeepingAnchor(zoomAnimToScale, anchorScreen: zoomAnimAnchorScreen, anchorWorld: zoomAnimAnchorWorld)
+        }
+    }
+
     var records: [Record] = [] {
         didSet {
             rebuildDisplayModel()
@@ -2201,7 +2531,8 @@ class EventListDrawViewMac: NSView {
               displayIndex < displayItems.count,
               displayIndex < displayBaseMinY.count else { return nil }
         guard case .record = displayItems[displayIndex] else { return nil }
-        let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex] - offset
+        // 世界坐标：自然 y 不随滚动偏移变化（滚动通过 contentOffset + CTM 平移实现）
+        let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex]
         return CGRect(x: drawingBounds.minX + 12, y: itemMinY, width: drawingBounds.width - 24, height: EventEntity.itemHeight)
     }
     
@@ -2251,7 +2582,7 @@ class EventListDrawViewMac: NSView {
     var contentOffset: CGFloat = 0 {
         didSet {
             // 限制滚动范围：不能滚动到负值，也不能超出内容
-            let maxOffset = max(0, calculateTotalHeight() - (customHeight ?? bounds.height))
+            let maxOffset = max(0, calculateTotalHeight() - viewportWorldSize().height)
             contentOffset = max(0, min(contentOffset, maxOffset))
             
             // 触发重绘
@@ -2309,6 +2640,9 @@ class EventListDrawViewMac: NSView {
             return
         }
         
+        // 缩放进行中：不允许同时滚动
+        if isMagnifying { return }
+        
         // 检查窗口是否有焦点，避免窗口切换时触发 NSXPCDecoder 错误
         let hasFocus = window?.isKeyWindow ?? false
         
@@ -2347,7 +2681,8 @@ class EventListDrawViewMac: NSView {
         // 更新 contentOffset（传统滚动：向上推时 deltaY 为正，contentOffset 应减少，视窗向上移动）
         // 应用滚动倍数
         let oldOffset = contentOffset
-        contentOffset -= event.deltaY * scrollMultiplier
+        // “屏幕像素滚动”语义：屏幕输入 deltaY(px) -> 世界位移 deltaWorld = deltaY / scale
+        contentOffset -= (event.deltaY * scrollMultiplier) / max(zoomScale, 0.0001)
         let newOffset = contentOffset
         
         // 输出倍数效果
@@ -2409,8 +2744,9 @@ class EventListDrawViewMac: NSView {
         let drawingWidth = customWidth ?? bounds.width
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+        let worldPoint = screenToWorld(point)
         let circleRadius: CGFloat = 6
-        let contentY = point.y + contentOffset - drawingBounds.minY
+        let contentY = worldPoint.y - drawingBounds.minY
         guard let displayIndex = displayIndexAtContentY(contentY),
               displayIndex < displayItems.count else { return nil }
         guard case .record(let recordIndex) = displayItems[displayIndex] else { return nil }
@@ -2418,9 +2754,35 @@ class EventListDrawViewMac: NSView {
         
         let circleCenterX = itemRect.maxX - circleRadius - 8
         let circleCenterY = itemRect.midY
-        let dx = point.x - circleCenterX
-        let dy = point.y - circleCenterY
+        let dx = worldPoint.x - circleCenterX
+        let dy = worldPoint.y - circleCenterY
         return (dx*dx + dy*dy) <= circleRadius*circleRadius ? recordIndex : nil
+    }
+    
+    // 处理缩放手势（触控板捏合）
+    override func magnify(with event: NSEvent) {
+        let anchor = convert(event.locationInWindow, from: nil)
+        let anchorWorld = screenToWorld(anchor)
+        
+        // phase 在触控板手势中可用；鼠标设备通常不会触发 magnify
+        switch event.phase {
+        case .began:
+            isMagnifying = true
+            stopZoomTimer()
+        case .ended, .cancelled:
+            isMagnifying = false
+        default:
+            break
+        }
+        
+        // NSEvent.magnification 是增量（例如 0.05 表示放大 5%）
+        let raw = zoomScale * (1 + event.magnification)
+        let rubber = rubberBandScale(raw)
+        setZoomScaleKeepingAnchor(rubber, anchorScreen: anchor, anchorWorld: anchorWorld)
+        
+        if event.phase == .ended || event.phase == .cancelled {
+            startZoomBounceIfNeeded(anchorScreen: anchor)
+        }
     }
     
     // 处理鼠标点击，确保视图成为第一响应者
@@ -2469,6 +2831,9 @@ class EventListDrawViewMac: NSView {
             return
         }
         
+        // 缩放进行中：不允许同时滚动
+        if isMagnifying { return }
+        
         // 如果是静止状态（deltaY=0），不输出任何日志
         if event.deltaY == 0 {
             return
@@ -2486,7 +2851,7 @@ class EventListDrawViewMac: NSView {
         // 更新 contentOffset（向上拖动时 deltaY 为负，contentOffset 应增加）
         // 应用滚动倍数
         let oldOffset = contentOffset
-        contentOffset -= event.deltaY * scrollMultiplier
+        contentOffset -= (event.deltaY * scrollMultiplier) / max(zoomScale, 0.0001)
         let newOffset = contentOffset
         
         // 输出倍数效果
@@ -2558,20 +2923,22 @@ class EventListDrawViewMac: NSView {
         
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
+        let topWorld = contentOffset
+        let bottomWorld = contentOffset + viewportWorldSize().height
         
         var visibleIndices: [Int] = []
         
         for (displayIndex, item) in displayItems.enumerated() {
             guard displayIndex < displayBaseMinY.count else { break }
-            let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex] - contentOffset
+            let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex]
             let itemRect = CGRect(
                 x: drawingBounds.minX + 12,
                 y: itemMinY,
                 width: drawingBounds.width - 24,
                 height: displayItemHeight(item)
             )
-            if itemRect.minY > drawingBounds.maxY { break }
-            if itemRect.maxY < drawingBounds.minY { continue }
+            if itemRect.minY > bottomWorld { break }
+            if itemRect.maxY < topWorld { continue }
             if case .record(let recordIndex) = item {
                 visibleIndices.append(recordIndex)
             }
@@ -2602,6 +2969,14 @@ class EventListDrawViewMac: NSView {
         // 保存上下文状态并添加裁剪区域（防止超出边界绘制）
         context.saveGState()
         context.clip(to: drawingBounds)
+
+        let topWorld = contentOffset
+        let bottomWorld = contentOffset + viewportWorldSize().height
+
+        // 进入世界坐标绘制：先缩放再平移，确保 screen = (world - origin) * scale
+        context.saveGState()
+        context.scaleBy(x: zoomScale, y: zoomScale)
+        context.translateBy(x: -contentOffsetX, y: -contentOffset)
         
         // 虚拟化渲染统计
         var visibleCount = 0
@@ -2609,7 +2984,7 @@ class EventListDrawViewMac: NSView {
         
         for (displayIndex, item) in displayItems.enumerated() {
             guard displayIndex < displayBaseMinY.count else { break }
-            let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex] - contentOffset
+            let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex]
             let itemRect = CGRect(
                 x: drawingBounds.minX + 12,
                 y: itemMinY,
@@ -2617,8 +2992,8 @@ class EventListDrawViewMac: NSView {
                 height: displayItemHeight(item)
             )
             
-            if itemRect.minY > drawingBounds.maxY { break }
-            if itemRect.maxY < drawingBounds.minY {
+            if itemRect.minY > bottomWorld { break }
+            if itemRect.maxY < topWorld {
                 skippedCount += 1
                 continue
             }
@@ -2670,6 +3045,9 @@ class EventListDrawViewMac: NSView {
                 visibleCount += 1
             }
         }
+        
+        // 退出世界坐标变换（保留裁剪）
+        context.restoreGState()
         
         // 恢复上下文状态（结束内容裁剪）
         context.restoreGState()
