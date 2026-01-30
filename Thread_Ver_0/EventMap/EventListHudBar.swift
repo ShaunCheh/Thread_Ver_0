@@ -53,6 +53,7 @@ struct EventListHudBar {
     }
     
     struct Layout: Equatable {
+        var barRect: CGRect = .zero
         var threadRect: CGRect = .zero
         var typeRect: CGRect = .zero
         var percentRect: CGRect = .zero
@@ -65,6 +66,24 @@ struct EventListHudBar {
         var safeInsets: SafeInsets
         /// 顶部冻结区（屏幕坐标）的底边，用于方案A避让（iOS 有；macOS 可传 0）
         var topFrozenBottomY: CGFloat
+        
+        enum Align {
+            case left
+            case center
+            case right
+        }
+        enum OverflowPolicy {
+            case clamp
+            case scaleDown
+            case ellipsis
+        }
+        
+        /// 显式栏目尺寸（pt，屏幕坐标语义）
+        var barSize: CGSize
+        /// 显式栏目对齐（在可用区域内）
+        var align: Align
+        /// 屏幕太窄时的处理策略
+        var overflow: OverflowPolicy
         
         var zoomScale: CGFloat
         var threads: [Thread]
@@ -81,13 +100,62 @@ struct EventListHudBar {
     mutating func draw(context: CGContext, input: Input) {
         // 方案A：避让顶部冻结区
         let topAvoidY = max(input.safeInsets.top + 8, input.topFrozenBottomY + 8)
-        let rightX = input.bounds.width - input.safeInsets.right - 12
-        let leftX = input.safeInsets.left + 12
+        let screenLeft = input.safeInsets.left + 12
+        let screenRight = input.bounds.width - input.safeInsets.right - 12
+        let availableW = max(0, screenRight - screenLeft)
         
         let s = max(input.zoomScale, 0.0001)
         let scalePercent = Int((s * 100).rounded())
         
-        // ---------- Reset Button (right) ----------
+        // 显式栏目尺寸 + 窄屏策略（本次使用 scaleDown）
+        let baseW = max(1, input.barSize.width)
+        let baseH = max(1, input.barSize.height)
+        let scaleFactor: CGFloat = {
+            switch input.overflow {
+            case .scaleDown:
+                return min(1, availableW / baseW)
+            case .clamp:
+                return 1
+            case .ellipsis:
+                return 1
+            }
+        }()
+        let screenW: CGFloat = {
+            switch input.overflow {
+            case .scaleDown:
+                return baseW * scaleFactor
+            case .clamp:
+                return min(baseW, availableW)
+            case .ellipsis:
+                return min(baseW, availableW)
+            }
+        }()
+        let screenH: CGFloat = baseH * scaleFactor
+        
+        let originXUnclamped: CGFloat = {
+            switch input.align {
+            case .left:
+                return screenLeft
+            case .center:
+                return input.bounds.midX - screenW / 2
+            case .right:
+                return screenRight - screenW
+            }
+        }()
+        let originX = min(max(screenLeft, originXUnclamped), max(screenLeft, screenRight - screenW))
+        let originY = topAvoidY
+        
+        // 在屏幕坐标下缓存“栏目整体区域”
+        let barRectScreen = CGRect(x: originX, y: originY, width: screenW, height: screenH)
+        
+        // 进入栏目局部坐标绘制（base 520×32），统一缩放/平移
+        context.saveGState()
+        context.translateBy(x: originX, y: originY)
+        context.scaleBy(x: scaleFactor, y: scaleFactor)
+        
+        let barRectBase = CGRect(x: 0, y: 0, width: baseW, height: baseH)
+        
+        // ---------- Geometry (compute first; draw later) ----------
         #if os(iOS)
         let btnFont = UIFont.systemFont(ofSize: 12, weight: .semibold)
         let btnTextColor = UIColor.label
@@ -109,26 +177,9 @@ struct EventListHudBar {
         let btnPaddingX: CGFloat = 10
         let btnPaddingY: CGFloat = 6
         let btnW = btnTextSize.width + btnPaddingX * 2
-        let btnH = btnTextSize.height + btnPaddingY * 2
-        let resetRect = CGRect(x: rightX - btnW, y: topAvoidY, width: btnW, height: btnH)
-        
-        drawRoundedRect(
-            context: context,
-            rect: resetRect,
-            radius: 8,
-            fill: btnFillColorActive.cgColor,
-            stroke: btnStrokeColor.cgColor,
-            lineWidth: 1
-        )
-        let btnTextRect = CGRect(
-            x: resetRect.midX - btnTextSize.width / 2,
-            y: resetRect.midY - btnTextSize.height / 2,
-            width: btnTextSize.width,
-            height: btnTextSize.height
-        )
-        buttonTitle.draw(in: btnTextRect, withAttributes: btnAttrs)
-        
-        // ---------- Percent Text (left of reset) ----------
+        let resetRectBase = CGRect(x: barRectBase.maxX - btnW, y: barRectBase.minY, width: btnW, height: barRectBase.height)
+
+        // ---------- Percent Text (left of reset) geometry ----------
         #if os(iOS)
         let percentFont = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         let percentColor = UIColor.secondaryLabel
@@ -143,15 +194,14 @@ struct EventListHudBar {
             .foregroundColor: percentColor
         ]
         let percentSize = percentText.size(withAttributes: percentAttrs)
-        let percentRect = CGRect(
-            x: resetRect.minX - 8 - percentSize.width,
-            y: resetRect.midY - percentSize.height / 2,
+        let percentRectBase = CGRect(
+            x: resetRectBase.minX - 8 - percentSize.width,
+            y: barRectBase.midY - percentSize.height / 2,
             width: percentSize.width,
             height: percentSize.height
         )
-        percentText.draw(in: percentRect, withAttributes: percentAttrs)
-        
-        // ---------- Thread / Type Controls (left) ----------
+
+        // ---------- Thread / Type Controls (left) geometry ----------
         #if os(iOS)
         let ctlFont = UIFont.systemFont(ofSize: 12, weight: .semibold)
         let ctlTextColor = UIColor.label
@@ -176,18 +226,49 @@ struct EventListHudBar {
             return "Type: \(t.rawValue)"
         }
         
-        let controlH = resetRect.height
-        let rightGroupLeft = percentRect.minX
-        let leftMaxW = max(0, rightGroupLeft - 12 - leftX)
+        let controlH = barRectBase.height
+        let innerLeft: CGFloat = 8
+        let rightGroupLeft = percentRectBase.minX
+        let leftMaxW = max(0, rightGroupLeft - 12 - innerLeft)
         let threadW = min(220, max(140, leftMaxW * 0.62))
         let typeW = min(140, max(90, leftMaxW - threadW - 10))
         
-        let threadRect = CGRect(x: leftX, y: topAvoidY, width: threadW, height: controlH)
-        let typeRect = CGRect(x: threadRect.maxX + 10, y: topAvoidY, width: typeW, height: controlH)
+        let threadRectBase = CGRect(x: innerLeft, y: barRectBase.minY, width: threadW, height: controlH)
+        let typeRectBase = CGRect(x: threadRectBase.maxX + 10, y: barRectBase.minY, width: typeW, height: controlH)
+
+        // ---------- Bar background (fill + border) ----------
+        // “栏目”的整体区域：覆盖 Thread/Type/%/复位 同一行
+        #if os(iOS)
+        let barFill = UIColor.systemBackground.withAlphaComponent(0.92).cgColor
+        let barStroke = UIColor.systemGray3.withAlphaComponent(0.9).cgColor
+        #elseif os(macOS)
+        let barFill = NSColor.windowBackgroundColor.withAlphaComponent(0.92).cgColor
+        let barStroke = NSColor.separatorColor.withAlphaComponent(0.9).cgColor
+        #endif
+        drawRoundedRect(context: context, rect: barRectBase, radius: 12, fill: barFill, stroke: barStroke, lineWidth: 1)
+
+        // ---------- Draw controls ----------
+        drawRoundedRect(
+            context: context,
+            rect: resetRectBase,
+            radius: 8,
+            fill: btnFillColorActive.cgColor,
+            stroke: btnStrokeColor.cgColor,
+            lineWidth: 1
+        )
+        let btnTextRect = CGRect(
+            x: resetRectBase.midX - btnTextSize.width / 2,
+            y: resetRectBase.midY - btnTextSize.height / 2,
+            width: btnTextSize.width,
+            height: btnTextSize.height
+        )
+        buttonTitle.draw(in: btnTextRect, withAttributes: btnAttrs)
+
+        percentText.draw(in: percentRectBase, withAttributes: percentAttrs)
         
         drawRoundedRect(
             context: context,
-            rect: threadRect,
+            rect: threadRectBase,
             radius: 8,
             fill: (state.dropdown == .thread ? ctlFillActive : ctlFillIdle).cgColor,
             stroke: ctlStroke.cgColor,
@@ -196,7 +277,7 @@ struct EventListHudBar {
         drawTextInControl(
             context: context,
             text: threadTitle(),
-            rect: threadRect,
+            rect: threadRectBase,
             font: ctlFont,
             color: ctlTextColor,
             paddingX: 10
@@ -204,7 +285,7 @@ struct EventListHudBar {
         
         drawRoundedRect(
             context: context,
-            rect: typeRect,
+            rect: typeRectBase,
             radius: 8,
             fill: (state.dropdown == .type ? ctlFillActive : ctlFillIdle).cgColor,
             stroke: ctlStroke.cgColor,
@@ -213,7 +294,7 @@ struct EventListHudBar {
         drawTextInControl(
             context: context,
             text: typeTitle(),
-            rect: typeRect,
+            rect: typeRectBase,
             font: ctlFont,
             color: ctlTextColor,
             paddingX: 10
@@ -272,21 +353,35 @@ struct EventListHudBar {
                 if state.threadPageStart > 0 { rows.append(("↑ 上一页", true)) }
                 rows.append(contentsOf: entries.dropFirst(state.threadPageStart).prefix(pageSize).map { ($0.0, false) })
                 if state.threadPageStart + pageSize < entries.count { rows.append(("↓ 下一页", true)) }
-                drawDropdown(anchor: threadRect, rows: rows.map { (title: $0.0, isNav: $0.1) }, width: threadRect.width)
+                drawDropdown(anchor: threadRectBase, rows: rows.map { (title: $0.0, isNav: $0.1) }, width: threadRectBase.width)
             case .type:
                 let rows: [(String, Bool)] = [("全部", false), ("cue", false), ("move", false)]
-                drawDropdown(anchor: typeRect, rows: rows.map { (title: $0.0, isNav: $0.1) }, width: typeRect.width)
+                drawDropdown(anchor: typeRectBase, rows: rows.map { (title: $0.0, isNav: $0.1) }, width: typeRectBase.width)
             case .none:
                 break
             }
         }
+
+        // 退出栏目局部绘制
+        context.restoreGState()
+        
+        // base -> screen rect 映射
+        func mapRect(_ r: CGRect) -> CGRect {
+            CGRect(
+                x: originX + r.minX * scaleFactor,
+                y: originY + r.minY * scaleFactor,
+                width: r.width * scaleFactor,
+                height: r.height * scaleFactor
+            )
+        }
         
         layout = Layout(
-            threadRect: threadRect,
-            typeRect: typeRect,
-            percentRect: percentRect,
-            resetRect: resetRect,
-            dropdownRect: dropdownRect
+            barRect: barRectScreen,
+            threadRect: mapRect(threadRectBase),
+            typeRect: mapRect(typeRectBase),
+            percentRect: mapRect(percentRectBase),
+            resetRect: mapRect(resetRectBase),
+            dropdownRect: dropdownRect == .zero ? .zero : mapRect(dropdownRect)
         )
     }
     
@@ -338,16 +433,12 @@ struct EventListHudBar {
     
     // MARK: - Drawing helpers
     private func drawRoundedRect(context: CGContext, rect: CGRect, radius: CGFloat, fill: CGColor, stroke: CGColor, lineWidth: CGFloat) {
-        #if os(iOS)
-        let path = UIBezierPath(roundedRect: rect, cornerRadius: radius)
-        #elseif os(macOS)
-        let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-        #endif
+        let path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
         context.saveGState()
-        context.addPath(path.cgPath)
+        context.addPath(path)
         context.setFillColor(fill)
         context.fillPath()
-        context.addPath(path.cgPath)
+        context.addPath(path)
         context.setStrokeColor(stroke)
         context.setLineWidth(lineWidth)
         context.strokePath()

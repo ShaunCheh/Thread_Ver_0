@@ -989,6 +989,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             bounds: bounds,
             safeInsets: EventListHudBar.SafeInsets(top: safeAreaInsets.top, left: safeAreaInsets.left, right: safeAreaInsets.right),
             topFrozenBottomY: topFrozenScreenBottomY(),
+            barSize: CGSize(width: 520, height: 32),
+            align: .center,
+            overflow: .scaleDown,
             zoomScale: zoomScale,
             threads: threads,
             selectedThreadUUID: selectedThreadUUID,
@@ -1985,6 +1988,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             bounds: bounds,
             safeInsets: EventListHudBar.SafeInsets(top: safeAreaInsets.top, left: safeAreaInsets.left, right: safeAreaInsets.right),
             topFrozenBottomY: topFrozenScreenBottomY(),
+            barSize: CGSize(width: 520, height: 32),
+            align: .center,
+            overflow: .scaleDown,
             zoomScale: zoomScale,
             threads: threads,
             selectedThreadUUID: selectedThreadUUID,
@@ -1999,33 +2005,41 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             case .reset:
                 hudBar.state.dropdown = .none
                 setCameraFromExternal(.default, animated: false)
+                setNeedsDisplay()
                 
             case .toggleThreadDropdown:
                 hudBar.state.dropdown = (hudBar.state.dropdown == .thread) ? .none : .thread
+                setNeedsDisplay()
                 
             case .toggleTypeDropdown:
                 hudBar.state.dropdown = (hudBar.state.dropdown == .type) ? .none : .type
+                setNeedsDisplay()
                 
             case .closeDropdown:
                 hudBar.state.dropdown = .none
+                setNeedsDisplay()
                 
             case .threadPageUp:
                 hudBar.state.threadPageStart = max(0, hudBar.state.threadPageStart - 10)
+                setNeedsDisplay()
                 
             case .threadPageDown:
                 let entriesCount = 1 + threads.count
                 let maxStart = max(0, entriesCount - 1)
                 hudBar.state.threadPageStart = min(maxStart, hudBar.state.threadPageStart + 10)
+                setNeedsDisplay()
                 
             case .selectThread(let uuid):
                 selectedThreadUUID = uuid
                 hudBar.state.dropdown = .none
                 onFilterChanged?(selectedThreadUUID, selectedRecordType)
+                setNeedsDisplay()
                 
             case .selectType(let t):
                 selectedRecordType = t
                 hudBar.state.dropdown = .none
                 onFilterChanged?(selectedThreadUUID, selectedRecordType)
+                setNeedsDisplay()
                 
             case .none:
                 break
@@ -3259,6 +3273,9 @@ class EventListDrawViewMac: NSView {
             bounds: bounds,
             safeInsets: .zero,
             topFrozenBottomY: 0,
+            barSize: CGSize(width: 520, height: 32),
+            align: .center,
+            overflow: .scaleDown,
             zoomScale: zoomScale,
             threads: threads,
             selectedThreadUUID: selectedThreadUUID,
@@ -3983,6 +4000,9 @@ class EventListDrawViewMac: NSView {
             bounds: bounds,
             safeInsets: .zero,
             topFrozenBottomY: 0,
+            barSize: CGSize(width: 520, height: 32),
+            align: .center,
+            overflow: .scaleDown,
             zoomScale: zoomScale,
             threads: threads,
             selectedThreadUUID: selectedThreadUUID,
@@ -3994,33 +4014,41 @@ class EventListDrawViewMac: NSView {
             case .reset:
                 hudBar.state.dropdown = .none
                 setCameraFromExternal(.default, animated: false)
+                needsDisplay = true
                 
             case .toggleThreadDropdown:
                 hudBar.state.dropdown = (hudBar.state.dropdown == .thread) ? .none : .thread
+                needsDisplay = true
                 
             case .toggleTypeDropdown:
                 hudBar.state.dropdown = (hudBar.state.dropdown == .type) ? .none : .type
+                needsDisplay = true
                 
             case .closeDropdown:
                 hudBar.state.dropdown = .none
+                needsDisplay = true
                 
             case .threadPageUp:
                 hudBar.state.threadPageStart = max(0, hudBar.state.threadPageStart - 10)
+                needsDisplay = true
                 
             case .threadPageDown:
                 let entriesCount = 1 + threads.count
                 let maxStart = max(0, entriesCount - 1)
                 hudBar.state.threadPageStart = min(maxStart, hudBar.state.threadPageStart + 10)
+                needsDisplay = true
                 
             case .selectThread(let uuid):
                 selectedThreadUUID = uuid
                 hudBar.state.dropdown = .none
                 onFilterChanged?(selectedThreadUUID, selectedRecordType)
+                needsDisplay = true
                 
             case .selectType(let t):
                 selectedRecordType = t
                 hudBar.state.dropdown = .none
                 onFilterChanged?(selectedThreadUUID, selectedRecordType)
+                needsDisplay = true
                 
             case .none:
                 break
