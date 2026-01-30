@@ -176,25 +176,6 @@ struct RecordList: View {
                             camera: eventListCameraBinding
                         )
                         #endif
-                        
-                        // 缩放 HUD：百分比 + 复位
-                        HStack(spacing: 10) {
-                            Text("\(Int((storedCameraScale * 100).rounded()))%")
-                                .font(.caption)
-                                .monospacedDigit()
-                                .foregroundColor(.secondary)
-                            
-                            Button("复位") {
-                                storedCameraScale = 1.0
-                                storedCameraOffsetX = 0.0
-                                storedCameraOffsetY = 0.0
-                            }
-                            .font(.caption)
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                        .padding(.trailing, 12)
-                        .padding(.top, 8)
                     }
                 }
             }

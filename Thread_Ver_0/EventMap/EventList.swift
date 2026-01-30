@@ -900,6 +900,90 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     private var lastIndentDiagnostics: (threads: Int, anyParent: Bool, records: Int, recordsWithRefs: Int, maxLevel: Int)? = nil
     /// pinch 过程中用于诊断：按 scale bucket 降采样
     private var lastIndentRuntimeBucket: Int? = nil
+    
+    // MARK: - HUD (iOS, screen-space)
+    private struct HudLayout {
+        var percentRect: CGRect = .zero
+        var resetRect: CGRect = .zero
+    }
+    private var lastHudLayout: HudLayout = .init()
+    
+    /// 方案A：计算顶部冻结区在“屏幕坐标”的底边（用于 HUD 避让）
+    private func topFrozenScreenBottomY() -> CGFloat {
+        let stackCount = pinnedTopIndices.count
+        let extraAnchoredTop: Int = {
+            guard anchoredEdge == .top, let a = anchoredIndex else { return 0 }
+            if pinnedTopIndices.contains(a) { return 0 }
+            if pinnedBottomIndices.contains(a) { return 0 }
+            return 1
+        }()
+        let count = stackCount + extraAnchoredTop
+        guard count > 0 else { return 0 }
+        let strideWorld = EventEntity.itemHeight + EventEntity.itemSpacing
+        let bottomWorld = edgePadding + CGFloat(count - 1) * strideWorld + EventEntity.itemHeight
+        return bottomWorld * zoomScale
+    }
+    
+    /// 在屏幕坐标系绘制 HUD（百分比 + 复位），并缓存按钮 rect 用于命中
+    private func drawHUDScreenSpace(context: CGContext) {
+        let s = max(zoomScale, 0.0001)
+        let scalePercent = Int((s * 100).rounded())
+        
+        let safeTop = safeAreaInsets.top
+        let safeRight = safeAreaInsets.right
+        let topAvoidY = max(safeTop + 8, topFrozenScreenBottomY() + 8)
+        let rightX = bounds.width - safeRight - 12
+        
+        // 复位按钮（自绘）
+        let buttonTitle = "复位" as NSString
+        let btnFont = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        let btnAttrs: [NSAttributedString.Key: Any] = [
+            .font: btnFont,
+            .foregroundColor: UIColor.label
+        ]
+        let btnTextSize = buttonTitle.size(withAttributes: btnAttrs)
+        let btnPaddingX: CGFloat = 10
+        let btnPaddingY: CGFloat = 6
+        let btnW = btnTextSize.width + btnPaddingX * 2
+        let btnH = btnTextSize.height + btnPaddingY * 2
+        let btnRect = CGRect(x: rightX - btnW, y: topAvoidY, width: btnW, height: btnH)
+        
+        let btnPath = UIBezierPath(roundedRect: btnRect, cornerRadius: 8)
+        context.saveGState()
+        context.addPath(btnPath.cgPath)
+        context.setFillColor(UIColor.systemGray5.cgColor)
+        context.fillPath()
+        context.addPath(btnPath.cgPath)
+        context.setStrokeColor(UIColor.systemGray3.cgColor)
+        context.setLineWidth(1)
+        context.strokePath()
+        
+        let btnTextRect = CGRect(
+            x: btnRect.midX - btnTextSize.width / 2,
+            y: btnRect.midY - btnTextSize.height / 2,
+            width: btnTextSize.width,
+            height: btnTextSize.height
+        )
+        buttonTitle.draw(in: btnTextRect, withAttributes: btnAttrs)
+        context.restoreGState()
+        
+        // 百分比文本（按钮左侧）
+        let percentText = "\(scalePercent)%" as NSString
+        let percentAttrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular),
+            .foregroundColor: UIColor.secondaryLabel
+        ]
+        let percentSize = percentText.size(withAttributes: percentAttrs)
+        let percentRect = CGRect(
+            x: btnRect.minX - 8 - percentSize.width,
+            y: btnRect.midY - percentSize.height / 2,
+            width: percentSize.width,
+            height: percentSize.height
+        )
+        percentText.draw(in: percentRect, withAttributes: percentAttrs)
+        
+        lastHudLayout = HudLayout(percentRect: percentRect, resetRect: btnRect)
+    }
 
     var records: [Record] = [] {
         didSet {
@@ -1879,10 +1963,27 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         // 任何新触摸开始都立即停止惯性，避免“惯性+手指接管”叠加
         stopDeceleration()
+        
+        // HUD 命中优先：点到“复位”则吞掉触摸，避免误触发圆圈/滚动
+        class HudTapResponder: TouchResponder {
+            func handleMove(touch: UITouch, in view: UIView) {}
+            func handleEnd(touch: UITouch) {}
+        }
+        for touch in touches {
+            let p = touch.location(in: self)
+            if lastHudLayout.resetRect.contains(p) {
+                setCameraFromExternal(.default, animated: false)
+                touchResponders[touch] = HudTapResponder()
+            }
+        }
+
         // 为每个触摸点分配响应者
         for touch in touches {
             let touchLocation = touch.location(in: self)
             latestTouchPositions[touch] = touchLocation
+            
+            // 若该 touch 已被 HUD 吞掉，跳过后续命中逻辑
+            if touchResponders[touch] != nil { continue }
             
             // 最优先检测蓝色圆圈（图片预览）
             if let blueIndex = checkBlueCircleTap(at: touchLocation) {
@@ -2955,6 +3056,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         // 退出世界坐标变换（保留裁剪）
         context.restoreGState()
         
+        // HUD（屏幕坐标，不随缩放/滚动），并避开顶部冻结区
+        drawHUDScreenSpace(context: context)
+        
         // 恢复上下文状态（结束内容裁剪）
         context.restoreGState()
         
@@ -3056,6 +3160,71 @@ class EventListDrawViewMac: NSView {
     fileprivate private(set) var isPanning: Bool = false
     private var contentOffsetX: CGFloat = 0
     var onCameraChanged: ((EventListCamera) -> Void)? = nil
+    
+    // MARK: - HUD (macOS, screen-space)
+    private struct HudLayout {
+        var percentRect: CGRect = .zero
+        var resetRect: CGRect = .zero
+    }
+    private var lastHudLayout: HudLayout = .init()
+    
+    private func drawHUDScreenSpace(context: CGContext) {
+        let s = max(zoomScale, 0.0001)
+        let scalePercent = Int((s * 100).rounded())
+        
+        let topY: CGFloat = 8
+        let rightX = bounds.width - 12
+        
+        // 复位按钮（自绘）
+        let buttonTitle = "复位" as NSString
+        let btnFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        let btnAttrs: [NSAttributedString.Key: Any] = [
+            .font: btnFont,
+            .foregroundColor: NSColor.labelColor
+        ]
+        let btnTextSize = buttonTitle.size(withAttributes: btnAttrs)
+        let btnPaddingX: CGFloat = 10
+        let btnPaddingY: CGFloat = 6
+        let btnW = btnTextSize.width + btnPaddingX * 2
+        let btnH = btnTextSize.height + btnPaddingY * 2
+        let btnRect = CGRect(x: rightX - btnW, y: topY, width: btnW, height: btnH)
+        
+        let path = NSBezierPath(roundedRect: btnRect, xRadius: 8, yRadius: 8)
+        context.saveGState()
+        context.addPath(path.cgPath)
+        context.setFillColor(NSColor.controlBackgroundColor.cgColor)
+        context.fillPath()
+        context.addPath(path.cgPath)
+        context.setStrokeColor(NSColor.separatorColor.cgColor)
+        context.setLineWidth(1)
+        context.strokePath()
+        
+        let btnTextRect = CGRect(
+            x: btnRect.midX - btnTextSize.width / 2,
+            y: btnRect.midY - btnTextSize.height / 2,
+            width: btnTextSize.width,
+            height: btnTextSize.height
+        )
+        buttonTitle.draw(in: btnTextRect, withAttributes: btnAttrs)
+        context.restoreGState()
+        
+        // 百分比文本（按钮左侧）
+        let percentText = "\(scalePercent)%" as NSString
+        let percentAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular),
+            .foregroundColor: NSColor.secondaryLabelColor
+        ]
+        let percentSize = percentText.size(withAttributes: percentAttrs)
+        let percentRect = CGRect(
+            x: btnRect.minX - 8 - percentSize.width,
+            y: btnRect.midY - percentSize.height / 2,
+            width: percentSize.width,
+            height: percentSize.height
+        )
+        percentText.draw(in: percentRect, withAttributes: percentAttrs)
+        
+        lastHudLayout = HudLayout(percentRect: percentRect, resetRect: btnRect)
+    }
 
     // MARK: - Horizontal bounce / pan (macOS)
     private var offsetXTimer: Timer? = nil
@@ -3768,6 +3937,12 @@ class EventListDrawViewMac: NSView {
     override func mouseDown(with event: NSEvent) {
         let clickLocation = convert(event.locationInWindow, from: nil)
         
+        // HUD 命中优先：复位
+        if lastHudLayout.resetRect.contains(clickLocation) {
+            setCameraFromExternal(.default, animated: false)
+            return
+        }
+        
         // 检查是否点击到圆圈
         if let tappedIndex = checkCircleTap(at: clickLocation) {
             // 点击到圆圈，设置状态
@@ -4141,6 +4316,9 @@ class EventListDrawViewMac: NSView {
         
         // 退出世界坐标变换（保留裁剪）
         context.restoreGState()
+        
+        // HUD（屏幕坐标，不随缩放/滚动）
+        drawHUDScreenSpace(context: context)
         
         // 恢复上下文状态（结束内容裁剪）
         context.restoreGState()
