@@ -642,8 +642,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         contentOffsetX = anchorWorld.x - anchorScreen.x / zoomScale
         contentOffset = anchorWorld.y - anchorScreen.y / zoomScale
         clampOffsetsToBounds()
-        pinnedTopIndices = computePinnedTopCandidates()
-        pinnedBottomIndices = computePinnedBottomCandidates()
+        pinnedTopRecordUUIDs = computePinnedTopCandidates()
+        pinnedBottomRecordUUIDs = computePinnedBottomCandidates()
 
         // 诊断：缩放时为何“没有缩进”
         // - indentWorldPerLevel() 是 world 单位；乘以 zoomScale 得到屏幕像素语义下的每级缩进 px
@@ -904,30 +904,61 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     
     // MARK: - Anchoring state (iOS)
     private enum AnchorEdge { case none, top, bottom }
-    private var anchoredIndex: Int? = nil
+    /// 锚定行：使用 Record.uuid 作为稳定身份（避免筛选/重排导致 index 过期）
+    private var anchoredRecordUUID: String? = nil
     private var anchoredEdge: AnchorEdge = .none
     // 多行顶部堆叠（同侧悬浮）支持：被选中的多行可在顶部按“抵达顺序”堆叠
-    private var pinnedTopIndices: [Int] = []
+    private var pinnedTopRecordUUIDs: [String] = []
     // 多行底部堆叠（同侧悬浮）支持：被选中的多行可在底部按“抵达顺序”堆叠
-    private var pinnedBottomIndices: [Int] = []
+    private var pinnedBottomRecordUUIDs: [String] = []
     private let edgePadding: CGFloat = 12
 
     private struct CircleLineState {
-        let circleIndex: Int
+        /// 源圆圈所属记录（Record.uuid）
+        let circleRecordUUID: String
         var touchPoint: CGPoint
-        // 最近一次触发触感反馈的目标圆圈索引（防止在同一目标内重复触发）
-        var lastHapticTargetIndex: Int? = nil
+        // 最近一次触发触感反馈的目标圆圈所属记录（防止在同一目标内重复触发）
+        var lastHapticTargetUUID: String? = nil
     }
     /// 统一的连线状态（仅用于绿圈“连线状态”会话）
     private enum LinkingMode { case green }
-    private struct LinkingState { var mode: LinkingMode; var sourceIndex: Int; var greenTouchCount: Int }
+    private struct LinkingState { var mode: LinkingMode; var sourceUUID: String; var greenTouchCount: Int }
     private var linkingState: LinkingState? = nil
     /// 红圈“被选中状态”的多选集合（蓝色高亮）
-    private var selectedIndices: Set<Int> = []
+    private var selectedRecordUUIDs: Set<String> = []
     /// 锚定需求栈：选中先入栈，连线后入栈；结束连线或取消选中时出栈
     private enum AnchorLayerType { case selected, linking }
-    private struct AnchorLayer { let type: AnchorLayerType; let index: Int }
+    private struct AnchorLayer { let type: AnchorLayerType; let uuid: String }
     private var anchorStack: [AnchorLayer] = []
+    
+    /// 当前 records 的 uuid -> index 映射（records 更新时重建）
+    private var recordIndexByUUID: [String: Int] = [:]
+    
+    private func resolveIndex(_ uuid: String) -> Int? {
+        recordIndexByUUID[uuid]
+    }
+    
+    private func uuidForIndex(_ idx: Int) -> String? {
+        guard idx >= 0 && idx < records.count else { return nil }
+        return records[idx].uuid
+    }
+    
+    // MARK: - Legacy index views (derived from UUID state)
+    // 说明：为减少大范围重写，部分绘制/命中逻辑仍以 recordIndex(Int) 作为入参。
+    // 这些计算属性把“稳定 UUID 状态”映射为“当前 records 的 index 视图”，避免筛选后 index 过期导致越界。
+    private var anchoredIndex: Int? {
+        guard let uuid = anchoredRecordUUID else { return nil }
+        return resolveIndex(uuid)
+    }
+    private var pinnedTopIndices: [Int] {
+        pinnedTopRecordUUIDs.compactMap { resolveIndex($0) }
+    }
+    private var pinnedBottomIndices: [Int] {
+        pinnedBottomRecordUUIDs.compactMap { resolveIndex($0) }
+    }
+    private var selectedIndices: Set<Int> {
+        Set(selectedRecordUUIDs.compactMap { resolveIndex($0) })
+    }
 
     /// 记录所有活动触点的最新位置（用于红圈模式下的浅蓝高亮）
     private var latestTouchPositions: [UITouch: CGPoint] = [:]
@@ -962,18 +993,36 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     fileprivate var isHudDropdownOpen: Bool { hudBar.isDropdownOpen }
     
     /// 外部筛选单一真源（来自 RecordList）
-    var selectedThreadUUID: String? = nil { didSet { setNeedsDisplay() } }
-    var selectedRecordType: Record.RecordType? = nil { didSet { setNeedsDisplay() } }
+    var selectedThreadUUID: String? = nil {
+        didSet {
+            if oldValue != selectedThreadUUID {
+                Debugger.log(
+                    "🎛️ filter(thread) | \(String(describing: oldValue)) → \(String(describing: selectedThreadUUID)) | records.count=\(records.count) | anchoredUUID=\(String(describing: anchoredRecordUUID)) anchoredEdge=\(anchoredEdge) | pinnedTop=\(pinnedTopRecordUUIDs.count) pinnedBottom=\(pinnedBottomRecordUUIDs.count) | selected.count=\(selectedRecordUUIDs.count)"
+                )
+            }
+            setNeedsDisplay()
+        }
+    }
+    var selectedRecordType: Record.RecordType? = nil {
+        didSet {
+            if oldValue != selectedRecordType {
+                Debugger.log(
+                    "🎛️ filter(type) | \(String(describing: oldValue)) → \(String(describing: selectedRecordType)) | records.count=\(records.count) | anchoredUUID=\(String(describing: anchoredRecordUUID)) anchoredEdge=\(anchoredEdge) | pinnedTop=\(pinnedTopRecordUUIDs.count) pinnedBottom=\(pinnedBottomRecordUUIDs.count) | selected.count=\(selectedRecordUUIDs.count)"
+                )
+            }
+            setNeedsDisplay()
+        }
+    }
     /// 内部点击 HUD 改变筛选时回调到 SwiftUI
     var onFilterChanged: ((String?, Record.RecordType?) -> Void)? = nil
     
     /// 方案A：计算顶部冻结区在“屏幕坐标”的底边（用于 HUD 避让）
     private func topFrozenScreenBottomY() -> CGFloat {
-        let stackCount = pinnedTopIndices.count
+        let stackCount = pinnedTopRecordUUIDs.count
         let extraAnchoredTop: Int = {
-            guard anchoredEdge == .top, let a = anchoredIndex else { return 0 }
-            if pinnedTopIndices.contains(a) { return 0 }
-            if pinnedBottomIndices.contains(a) { return 0 }
+            guard anchoredEdge == .top, let a = anchoredRecordUUID else { return 0 }
+            if pinnedTopRecordUUIDs.contains(a) { return 0 }
+            if pinnedBottomRecordUUIDs.contains(a) { return 0 }
             return 1
         }()
         let count = stackCount + extraAnchoredTop
@@ -988,10 +1037,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// - 注意：这里的 scaleFactor 必须与栏目方案1（520×32 + scaleDown）一致
     private func topPinnedBaseYWorld(offset: CGFloat) -> CGFloat {
         let barTopScreen: CGFloat = safeAreaInsets.top + 8
-        let baseW: CGFloat = 520
-        let availableW = max(0, (bounds.width - safeAreaInsets.left - safeAreaInsets.right - 24))
-        let scaleFactor = min(1, availableW / max(1, baseW))
-        let barHeightScreen: CGFloat = 32 * scaleFactor
+        // 外框已改为全宽；这里使用栏目外框的固定高度（32pt），不随 scaleDown 缩放
+        let barHeightScreen: CGFloat = 32
         let gapScreen: CGFloat = 12 // 你选择的额外间距
         let barBottomPlusGapScreen = barTopScreen + barHeightScreen + gapScreen
         return offset + barBottomPlusGapScreen / max(zoomScale, 0.0001)
@@ -1006,6 +1053,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             barSize: CGSize(width: 520, height: 32),
             align: .center,
             overflow: .scaleDown,
+            useRoundedCorners: false,
             zoomScale: zoomScale,
             threads: threads,
             selectedThreadUUID: selectedThreadUUID,
@@ -1016,6 +1064,50 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
 
     var records: [Record] = [] {
         didSet {
+            // records 更新（筛选/刷新/插删）后：重建 uuid->index 映射，并收敛交互状态（根治 index 过期）
+            var tmpIndexByUUID: [String: Int] = [:]
+            var dupIndicesByUUID: [String: [Int]] = [:]
+            for (i, r) in records.enumerated() {
+                if tmpIndexByUUID[r.uuid] == nil {
+                    tmpIndexByUUID[r.uuid] = i
+                } else {
+                    dupIndicesByUUID[r.uuid, default: [tmpIndexByUUID[r.uuid]!]].append(i)
+                }
+            }
+            if !dupIndicesByUUID.isEmpty {
+                let sample = dupIndicesByUUID.prefix(3).map { (uuid, indices) -> String in
+                    let parts = indices.prefix(3).compactMap { idx -> String? in
+                        guard idx >= 0, idx < records.count else { return nil }
+                        let rr = records[idx]
+                        return "#\(idx)(time=\(rr.time), type=\(rr.type.rawValue), detail=\(rr.detail.prefix(12))…)"
+                    }.joined(separator: ", ")
+                    return "\(String(uuid.prefix(8)))… -> [\(parts)]"
+                }.joined(separator: " | ")
+                Debugger.error("🧨 duplicateRecordUUID detected | count=\(dupIndicesByUUID.count) | sample=\(sample)")
+            }
+            recordIndexByUUID = tmpIndexByUUID
+            let currentUUIDs = Set(recordIndexByUUID.keys)
+            
+            // 收敛：selected/pinned/anchored/anchorStack 只保留仍存在于当前 records 的 uuid
+            selectedRecordUUIDs = selectedRecordUUIDs.intersection(currentUUIDs)
+            pinnedTopRecordUUIDs = pinnedTopRecordUUIDs.filter { currentUUIDs.contains($0) }
+            pinnedBottomRecordUUIDs = pinnedBottomRecordUUIDs.filter { currentUUIDs.contains($0) }
+            anchorStack = anchorStack.filter { currentUUIDs.contains($0.uuid) }
+            
+            if let a = anchoredRecordUUID, !currentUUIDs.contains(a) {
+                anchoredRecordUUID = nil
+                anchoredEdge = .none
+            }
+            if let ls = linkingState, !currentUUIDs.contains(ls.sourceUUID) {
+                linkingState = nil
+            }
+            if !circleLineStates.isEmpty {
+                circleLineStates = circleLineStates.filter { currentUUIDs.contains($0.value.circleRecordUUID) }
+            }
+            
+            Debugger.log(
+                "🧾 recordsDidSet(EventListDrawView) | \(oldValue.count) → \(records.count) | anchoredUUID=\(String(describing: anchoredRecordUUID)) edge=\(anchoredEdge) | pinnedTop=\(pinnedTopRecordUUIDs.count) pinnedBottom=\(pinnedBottomRecordUUIDs.count) | selected.count=\(selectedRecordUUIDs.count)"
+            )
             rebuildDisplayModel()
             rebuildThreadLevelsCache()
             rebuildRecordLevelsCache()
@@ -1308,8 +1400,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             contentOffsetX = camera.offset.x
             contentOffset = camera.offset.y
             clampOffsetsToBounds()
-            pinnedTopIndices = computePinnedTopCandidates()
-            pinnedBottomIndices = computePinnedBottomCandidates()
+            pinnedTopRecordUUIDs = computePinnedTopCandidates()
+            pinnedBottomRecordUUIDs = computePinnedBottomCandidates()
             Debugger.log(
                 "📷 onCameraChanged(iOS) | source=externalApply(non-animated) | scale=\(String(format: "%.4f", self.camera.scale)) offset=(\(String(format: "%.2f", self.camera.offset.x)), \(String(format: "%.2f", self.camera.offset.y))) | boundsW=\(String(format: "%.1f", bounds.width))"
             )
@@ -1338,8 +1430,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         contentOffsetX = camera.offset.x
         contentOffset = camera.offset.y
         clampOffsetsToBounds()
-        pinnedTopIndices = computePinnedTopCandidates()
-        pinnedBottomIndices = computePinnedBottomCandidates()
+        pinnedTopRecordUUIDs = computePinnedTopCandidates()
+        pinnedBottomRecordUUIDs = computePinnedBottomCandidates()
         Debugger.log(
             "📷 onCameraChanged(iOS) | source=applyCamera | scale=\(String(format: "%.4f", self.camera.scale)) offset=(\(String(format: "%.2f", self.camera.offset.x)), \(String(format: "%.2f", self.camera.offset.y))) | boundsW=\(String(format: "%.1f", bounds.width))"
         )
@@ -1354,8 +1446,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             let maxOffset = max(0, calculateTotalHeight() - viewportWorldSize().height)
             contentOffset = max(0, min(contentOffset, maxOffset))
             // 滚动期间动态更新顶部/底部堆叠集合
-            pinnedTopIndices = computePinnedTopCandidates()
-            pinnedBottomIndices = computePinnedBottomCandidates()
+            pinnedTopRecordUUIDs = computePinnedTopCandidates()
+            pinnedBottomRecordUUIDs = computePinnedBottomCandidates()
             setNeedsDisplay()
             // 仅在非主动滚动（没有 ScrollResponder）时输出单行偏移日志
             if !hasActiveScrollResponder && !isDecelerating {
@@ -1385,8 +1477,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         // 优先检测：若存在顶部/底部堆叠或单锚并贴边，使用固定 rect 的绿圈命中
         do {
             let circleRadius: CGFloat = 12
-            if !pinnedTopIndices.isEmpty {
-                for (stackIdx, aIndex) in pinnedTopIndices.enumerated() {
+            if !pinnedTopRecordUUIDs.isEmpty {
+                for (stackIdx, uuid) in pinnedTopRecordUUIDs.enumerated() {
+                    guard let aIndex = resolveIndex(uuid) else { continue }
                     let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                     let circleCenterX = pinnedRect.maxX - circleRadius - 8
                     let circleCenterY = pinnedRect.midY
@@ -1395,8 +1488,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
                 }
             }
-            if !pinnedBottomIndices.isEmpty {
-                for (stackIdx, aIndex) in pinnedBottomIndices.enumerated() {
+            if !pinnedBottomRecordUUIDs.isEmpty {
+                for (stackIdx, uuid) in pinnedBottomRecordUUIDs.enumerated() {
+                    guard let aIndex = resolveIndex(uuid) else { continue }
                     let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                     let circleCenterX = pinnedRect.maxX - circleRadius - 8
                     let circleCenterY = pinnedRect.midY
@@ -1405,7 +1499,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
                 }
             }
-            if let aIndex = anchoredIndex, anchoredEdge != .none {
+            if let uuid = anchoredRecordUUID, anchoredEdge != .none, let aIndex = resolveIndex(uuid) {
                 let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
                 let circleCenterX = pinnedRect.maxX - circleRadius - 8
                 let circleCenterY = pinnedRect.midY
@@ -1423,9 +1517,10 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         guard case .record(let recordIndex) = displayItems[displayIndex] else { return nil }
         
         // 如果该项处于顶部/底部堆叠或单锚固定状态，则已在上面检测，避免重复
-        if pinnedTopIndices.contains(recordIndex)
-            || pinnedBottomIndices.contains(recordIndex)
-            || (anchoredIndex == recordIndex && anchoredEdge != .none) {
+        guard let recordUUID = uuidForIndex(recordIndex) else { return nil }
+        if pinnedTopRecordUUIDs.contains(recordUUID)
+            || pinnedBottomRecordUUIDs.contains(recordUUID)
+            || (anchoredRecordUUID == recordUUID && anchoredEdge != .none) {
             return nil
         }
         
@@ -1451,8 +1546,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         do {
             let circleRadius: CGFloat = 12
             let spacing: CGFloat = 8
-            if !pinnedTopIndices.isEmpty {
-                for (stackIdx, aIndex) in pinnedTopIndices.enumerated() {
+            if !pinnedTopRecordUUIDs.isEmpty {
+                for (stackIdx, uuid) in pinnedTopRecordUUIDs.enumerated() {
+                    guard let aIndex = resolveIndex(uuid) else { continue }
                     let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                     let greenCenterX = pinnedRect.maxX - circleRadius - 8
                     let greenCenterY = pinnedRect.midY
@@ -1463,8 +1559,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
                 }
             }
-            if !pinnedBottomIndices.isEmpty {
-                for (stackIdx, aIndex) in pinnedBottomIndices.enumerated() {
+            if !pinnedBottomRecordUUIDs.isEmpty {
+                for (stackIdx, uuid) in pinnedBottomRecordUUIDs.enumerated() {
+                    guard let aIndex = resolveIndex(uuid) else { continue }
                     let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                     let greenCenterX = pinnedRect.maxX - circleRadius - 8
                     let greenCenterY = pinnedRect.midY
@@ -1475,7 +1572,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
                 }
             }
-            if let aIndex = anchoredIndex, anchoredEdge != .none {
+            if let uuid = anchoredRecordUUID, anchoredEdge != .none, let aIndex = resolveIndex(uuid) {
                 let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
                 let greenCenterX = pinnedRect.maxX - circleRadius - 8
                 let greenCenterY = pinnedRect.midY
@@ -1496,9 +1593,10 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         guard case .record(let recordIndex) = displayItems[displayIndex] else { return nil }
         
         // 如果该项处于顶部/底部堆叠或单锚固定状态，则已在上面检测，避免重复
-        if pinnedTopIndices.contains(recordIndex)
-            || pinnedBottomIndices.contains(recordIndex)
-            || (anchoredIndex == recordIndex && anchoredEdge != .none) {
+        guard let recordUUID = uuidForIndex(recordIndex) else { return nil }
+        if pinnedTopRecordUUIDs.contains(recordUUID)
+            || pinnedBottomRecordUUIDs.contains(recordUUID)
+            || (anchoredRecordUUID == recordUUID && anchoredEdge != .none) {
             return nil
         }
         
@@ -1524,8 +1622,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         do {
             let circleRadius: CGFloat = 12
             let spacing: CGFloat = 8
-            if !pinnedTopIndices.isEmpty {
-                for (stackIdx, aIndex) in pinnedTopIndices.enumerated() {
+            if !pinnedTopRecordUUIDs.isEmpty {
+                for (stackIdx, uuid) in pinnedTopRecordUUIDs.enumerated() {
+                    guard let aIndex = resolveIndex(uuid) else { continue }
                     let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                     let greenCenterX = pinnedRect.maxX - circleRadius - 8
                     let greenCenterY = pinnedRect.midY
@@ -1536,8 +1635,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
                 }
             }
-            if !pinnedBottomIndices.isEmpty {
-                for (stackIdx, aIndex) in pinnedBottomIndices.enumerated() {
+            if !pinnedBottomRecordUUIDs.isEmpty {
+                for (stackIdx, uuid) in pinnedBottomRecordUUIDs.enumerated() {
+                    guard let aIndex = resolveIndex(uuid) else { continue }
                     let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                     let greenCenterX = pinnedRect.maxX - circleRadius - 8
                     let greenCenterY = pinnedRect.midY
@@ -1548,7 +1648,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
                 }
             }
-            if let aIndex = anchoredIndex, anchoredEdge != .none {
+            if let uuid = anchoredRecordUUID, anchoredEdge != .none, let aIndex = resolveIndex(uuid) {
                 let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
                 let greenCenterX = pinnedRect.maxX - circleRadius - 8
                 let greenCenterY = pinnedRect.midY
@@ -1568,9 +1668,10 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
               displayIndex < displayBaseMinY.count else { return nil }
         guard case .record(let recordIndex) = displayItems[displayIndex] else { return nil }
         
-        if pinnedTopIndices.contains(recordIndex)
-            || pinnedBottomIndices.contains(recordIndex)
-            || (anchoredIndex == recordIndex && anchoredEdge != .none) {
+        guard let recordUUID2 = uuidForIndex(recordIndex) else { return nil }
+        if pinnedTopRecordUUIDs.contains(recordUUID2)
+            || pinnedBottomRecordUUIDs.contains(recordUUID2)
+            || (anchoredRecordUUID == recordUUID2 && anchoredEdge != .none) {
             return nil
         }
         
@@ -1598,8 +1699,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         do {
             let circleRadius: CGFloat = 12
             let spacing: CGFloat = 8
-            if !pinnedTopIndices.isEmpty {
-                for (stackIdx, aIndex) in pinnedTopIndices.enumerated() {
+            if !pinnedTopRecordUUIDs.isEmpty {
+                for (stackIdx, uuid) in pinnedTopRecordUUIDs.enumerated() {
+                    guard let aIndex = resolveIndex(uuid) else { continue }
                     let record = records[aIndex]
                     // 只有有附件的记录才有蓝色圆圈
                     guard let attachments = record.attachments, !attachments.isEmpty else { continue }
@@ -1615,8 +1717,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
                 }
             }
-            if !pinnedBottomIndices.isEmpty {
-                for (stackIdx, aIndex) in pinnedBottomIndices.enumerated() {
+            if !pinnedBottomRecordUUIDs.isEmpty {
+                for (stackIdx, uuid) in pinnedBottomRecordUUIDs.enumerated() {
+                    guard let aIndex = resolveIndex(uuid) else { continue }
                     let record = records[aIndex]
                     guard let attachments = record.attachments, !attachments.isEmpty else { continue }
                     
@@ -1631,7 +1734,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                     if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
                 }
             }
-            if let aIndex = anchoredIndex, anchoredEdge != .none {
+            if let uuid = anchoredRecordUUID, anchoredEdge != .none, let aIndex = resolveIndex(uuid) {
                 let record = records[aIndex]
                 guard let attachments = record.attachments, !attachments.isEmpty else { return nil }
                 
@@ -1655,9 +1758,10 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
               displayIndex < displayBaseMinY.count else { return nil }
         guard case .record(let recordIndex) = displayItems[displayIndex] else { return nil }
         
-        if pinnedTopIndices.contains(recordIndex)
-            || pinnedBottomIndices.contains(recordIndex)
-            || (anchoredIndex == recordIndex && anchoredEdge != .none) {
+        guard let recordUUID = uuidForIndex(recordIndex) else { return nil }
+        if pinnedTopRecordUUIDs.contains(recordUUID)
+            || pinnedBottomRecordUUIDs.contains(recordUUID)
+            || (anchoredRecordUUID == recordUUID && anchoredEdge != .none) {
             return nil
         }
         
@@ -1680,29 +1784,29 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
 
     /// 根据当前状态（优先连线，其次被选中）刷新锚定行
     // MARK: - Anchor Stack Helpers
-    private func pushSelected(_ index: Int) {
-        // 允许多选：追加该索引的 selected 层
-        anchorStack.append(AnchorLayer(type: .selected, index: index))
+    private func pushSelected(_ uuid: String) {
+        // 允许多选：追加该 uuid 的 selected 层
+        anchorStack.append(AnchorLayer(type: .selected, uuid: uuid))
         updateAnchoringFromStack(reason: "选中入栈(多选)")
     }
-    private func popSelected(_ index: Int) {
-        // 允许多选：移除该索引对应的所有 selected 层
+    private func popSelected(_ uuid: String) {
+        // 允许多选：移除该 uuid 对应的所有 selected 层
         let before = anchorStack
-        anchorStack.removeAll { $0.type == .selected && $0.index == index }
+        anchorStack.removeAll { $0.type == .selected && $0.uuid == uuid }
         if before.count != anchorStack.count {
             logAnchorStack(tag: "选中出栈(多选)")
             updateAnchoringFromStack(reason: "选中出栈(多选)")
         }
     }
-    private func pushLinking(_ index: Int) {
-        // 连线层可能与 selected 同索引；直接追加
-        anchorStack.append(AnchorLayer(type: .linking, index: index))
+    private func pushLinking(_ uuid: String) {
+        // 连线层可能与 selected 同 uuid；直接追加
+        anchorStack.append(AnchorLayer(type: .linking, uuid: uuid))
         updateAnchoringFromStack(reason: "连线入栈")
     }
-    private func popLinking(_ index: Int) {
+    private func popLinking(_ uuid: String) {
         let before = anchorStack
-        // 移除最顶层的 linking 层（从后往前找第一个 linking 对应 index）
-        if let lastIdx = anchorStack.lastIndex(where: { $0.type == .linking && $0.index == index }) {
+        // 移除最顶层的 linking 层（从后往前找第一个 linking 对应 uuid）
+        if let lastIdx = anchorStack.lastIndex(where: { $0.type == .linking && $0.uuid == uuid }) {
             anchorStack.remove(at: lastIdx)
         }
         if before.count != anchorStack.count {
@@ -1718,47 +1822,47 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         }
         let items = anchorStack.enumerated().map { (i, layer) -> String in
             let t = (layer.type == .linking) ? "linking" : "selected"
-            return "#\(i): (\(t), idx=\(layer.index))"
+            return "#\(i): (\(t), uuid=\(String(layer.uuid.prefix(8)))…)"
         }.joined(separator: " | ")
         Debugger.log("🧱 [锚定栈] \(tag): \(items)")
     }
     private func updateAnchoringFromStack(reason: String) {
-        let prevIndex = anchoredIndex
+        let prevUUID = anchoredRecordUUID
         let prevEdge = anchoredEdge
 
         // 根据栈从底到顶去重提取索引，最后一个为最高优先级
-        var orderedByPriority: [Int] = []
+        var orderedByPriority: [String] = []
         for layer in anchorStack {
-            if !orderedByPriority.contains(layer.index) {
-                orderedByPriority.append(layer.index)
+            if !orderedByPriority.contains(layer.uuid) {
+                orderedByPriority.append(layer.uuid)
             }
         }
-        if let topIndex = orderedByPriority.last {
-            anchoredIndex = topIndex
-            if prevIndex == topIndex {
+        if let topUUID = orderedByPriority.last {
+            anchoredRecordUUID = topUUID
+            if prevUUID == topUUID {
                 anchoredEdge = prevEdge
-                Debugger.log("📌 锚定保持 idx=#\(topIndex) edge=\(anchoredEdge == .none ? "none" : (anchoredEdge == .top ? "top" : "bottom")) 原因: \(reason)")
+                Debugger.log("📌 锚定保持 uuid=\(String(topUUID.prefix(8)))… edge=\(anchoredEdge == .none ? "none" : (anchoredEdge == .top ? "top" : "bottom")) 原因: \(reason)")
             } else {
                 anchoredEdge = .none
-                Debugger.log("📌 锚定切换 idx=#\(topIndex) edge=none 原因: \(reason)")
+                Debugger.log("📌 锚定切换 uuid=\(String(topUUID.prefix(8)))… edge=none 原因: \(reason)")
             }
         } else {
-            anchoredIndex = nil
+            anchoredRecordUUID = nil
             anchoredEdge = .none
             Debugger.log("📌 锚定清除 (栈空) 原因: \(reason)")
         }
 
         // 计算顶部/底部堆叠集合
-        pinnedTopIndices = computePinnedTopCandidates()
-        pinnedBottomIndices = computePinnedBottomCandidates()
+        pinnedTopRecordUUIDs = computePinnedTopCandidates()
+        pinnedBottomRecordUUIDs = computePinnedBottomCandidates()
         setNeedsDisplay()
     }
 
     /// 计算应当堆叠在顶部的索引（多选，按到达顺序 + 动态边界）
     /// 原则：使用“顶部内边距 + 已堆叠高度”作为动态阈值，一旦某行的自然 top
     /// 越过该阈值，就立即进入堆叠；从而保证“越过已堆叠行的下边缘即可悬浮”。
-    private func computePinnedTopCandidates() -> [Int] {
-        guard !selectedIndices.isEmpty else { return [] }
+    private func computePinnedTopCandidates() -> [String] {
+        guard !selectedRecordUUIDs.isEmpty else { return [] }
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
         // 世界坐标阈值：顶部悬停边界改为“顶部栏目底部 + 额外间距”
@@ -1766,21 +1870,21 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         let stride = EventEntity.itemHeight + EventEntity.itemSpacing
         
         // 收集候选并按实际 position.top 升序排序（越靠上越先处理）
-        let candidates: [(idx: Int, minY: CGFloat)] = selectedIndices.compactMap { idx in
-            guard idx >= 0 && idx < records.count else { return nil }
+        let candidates: [(uuid: String, idx: Int, minY: CGFloat)] = selectedRecordUUIDs.compactMap { uuid in
+            guard let idx = resolveIndex(uuid) else { return nil }
             guard let rect = contentRectForRecordIndex(idx, in: drawingBounds, offset: contentOffset) else { return nil }
-            return (idx: idx, minY: rect.minY)
+            return (uuid: uuid, idx: idx, minY: rect.minY)
         }.sorted { lhs, rhs in
             if lhs.minY == rhs.minY { return lhs.idx < rhs.idx }
             return lhs.minY < rhs.minY
         }
         if candidates.isEmpty { return [] }
         
-        var result: [Int] = []
+        var result: [String] = []
         for candidate in candidates {
             let dynamicThreshold = topY + CGFloat(result.count) * stride
             if candidate.minY <= dynamicThreshold {
-                result.append(candidate.idx)
+                result.append(candidate.uuid)
             }
         }
         return result
@@ -1789,37 +1893,37 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// 计算应当堆叠在底部的索引（多选，按到达顺序 + 动态边界）
     /// 原则：使用“底部内边距减去已堆叠高度”作为动态阈值，一旦某行的自然 bottom
     /// 越过该阈值，就立即进入堆叠；实现“越过已堆叠行的上边缘即可悬浮”。
-    private func computePinnedBottomCandidates() -> [Int] {
-        guard !selectedIndices.isEmpty else { return [] }
+    private func computePinnedBottomCandidates() -> [String] {
+        guard !selectedRecordUUIDs.isEmpty else { return [] }
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
         // 世界坐标阈值：底部内边距在世界中固定为 contentOffset + viewportWorldHeight - edgePadding
         let bottomY = contentOffset + viewportWorldSize().height - edgePadding
         let stride = EventEntity.itemHeight + EventEntity.itemSpacing
         
-        let candidates: [(idx: Int, maxY: CGFloat)] = selectedIndices.compactMap { idx in
-            guard idx >= 0 && idx < records.count else { return nil }
+        let candidates: [(uuid: String, idx: Int, maxY: CGFloat)] = selectedRecordUUIDs.compactMap { uuid in
+            guard let idx = resolveIndex(uuid) else { return nil }
             guard let rect = contentRectForRecordIndex(idx, in: drawingBounds, offset: contentOffset) else { return nil }
-            return (idx: idx, maxY: rect.maxY)
+            return (uuid: uuid, idx: idx, maxY: rect.maxY)
         }.sorted { lhs, rhs in
             if lhs.maxY == rhs.maxY { return lhs.idx > rhs.idx } // 靠后的记录优先保持稳定
             return lhs.maxY > rhs.maxY
         }
         if candidates.isEmpty { return [] }
         
-        var result: [Int] = []
+        var result: [String] = []
         for candidate in candidates {
             let dynamicThreshold = bottomY - CGFloat(result.count) * stride
             if candidate.maxY >= dynamicThreshold {
-                result.append(candidate.idx)
+                result.append(candidate.uuid)
             }
         }
         return result
     }
 
     /// 创建或更新连线状态
-    private func createLineState(for touch: UITouch, circleIndex: Int, point: CGPoint) {
-        circleLineStates[touch] = CircleLineState(circleIndex: circleIndex, touchPoint: screenToWorld(point), lastHapticTargetIndex: nil)
+    private func createLineState(for touch: UITouch, circleRecordUUID: String, point: CGPoint) {
+        circleLineStates[touch] = CircleLineState(circleRecordUUID: circleRecordUUID, touchPoint: screenToWorld(point), lastHapticTargetUUID: nil)
         setNeedsDisplay()
     }
 
@@ -1828,19 +1932,22 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         state.touchPoint = screenToWorld(point)
 
         // 检测是否进入了某一行的绿色圆圈区域（不包含源行）
-        if let enteredIndex = circleIndexAt(worldPoint: state.touchPoint), enteredIndex != state.circleIndex {
-            if state.lastHapticTargetIndex != enteredIndex {
+        if let enteredIndex = circleIndexAt(worldPoint: state.touchPoint),
+           let enteredUUID = uuidForIndex(enteredIndex),
+           enteredUUID != state.circleRecordUUID
+        {
+            if state.lastHapticTargetUUID != enteredUUID {
                 // 首次进入该目标圆圈，触发触感反馈
                 let generator = UIImpactFeedbackGenerator(style: .medium)
                 generator.prepare()
                 generator.impactOccurred()
-                state.lastHapticTargetIndex = enteredIndex
+                state.lastHapticTargetUUID = enteredUUID
                 // Debug 日志
-                Debugger.log("📳 触感反馈：进入圆圈 #\(enteredIndex)")
+                Debugger.log("📳 触感反馈：进入圆圈 uuid=\(String(enteredUUID.prefix(8)))…")
             }
         } else {
             // 离开所有目标圆圈时，清空记录，便于下次再次进入可触发
-            state.lastHapticTargetIndex = nil
+            state.lastHapticTargetUUID = nil
         }
 
         circleLineStates[touch] = state
@@ -1865,15 +1972,17 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
         // 顶部堆叠命中优先
-        if !pinnedTopIndices.isEmpty {
-            for (stackIdx, idx) in pinnedTopIndices.enumerated() {
+        if !pinnedTopRecordUUIDs.isEmpty {
+            for (stackIdx, uuid) in pinnedTopRecordUUIDs.enumerated() {
+                guard let idx = resolveIndex(uuid) else { continue }
                 let itemRect = anchoredPinnedRect(in: drawingBounds, recordIndex: idx, stackOffset: stackIdx)
                 if itemRect.contains(worldPoint) { return idx }
             }
         }
         // 底部堆叠命中
-        if !pinnedBottomIndices.isEmpty {
-            for (stackIdx, idx) in pinnedBottomIndices.enumerated() {
+        if !pinnedBottomRecordUUIDs.isEmpty {
+            for (stackIdx, uuid) in pinnedBottomRecordUUIDs.enumerated() {
+                guard let idx = resolveIndex(uuid) else { continue }
                 let itemRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: idx, stackOffset: stackIdx)
                 if itemRect.contains(worldPoint) { return idx }
             }
@@ -1891,8 +2000,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// 计算圆圈中心位置，用于绘制连线
     private func circleCenter(for index: Int, in drawingBounds: CGRect) -> CGPoint? {
         guard index >= 0 && index < records.count else { return nil }
+        guard let u = uuidForIndex(index) else { return nil }
         // 顶部堆叠位置优先
-        if let stackPos = pinnedTopIndices.firstIndex(of: index) {
+        if let stackPos = pinnedTopRecordUUIDs.firstIndex(of: u) {
             let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: index, stackOffset: stackPos)
             let circleRadius: CGFloat = 12
             let circleCenterX = pinnedRect.maxX - circleRadius - 8
@@ -1900,7 +2010,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             return CGPoint(x: circleCenterX, y: circleCenterY)
         }
         // 底部堆叠位置
-        if let stackPosB = pinnedBottomIndices.firstIndex(of: index) {
+        if let stackPosB = pinnedBottomRecordUUIDs.firstIndex(of: u) {
             let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: index, stackOffset: stackPosB)
             let circleRadius: CGFloat = 12
             let circleCenterX = pinnedRect.maxX - circleRadius - 8
@@ -1908,8 +2018,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             return CGPoint(x: circleCenterX, y: circleCenterY)
         }
         // 兼容：单锚贴边
-        if let aIndex = anchoredIndex, aIndex == index, anchoredEdge != .none {
-            let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
+        if anchoredRecordUUID == u, anchoredEdge != .none {
+            let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: index)
             let circleRadius: CGFloat = 12
             let circleCenterX = pinnedRect.maxX - circleRadius - 8
             let circleCenterY = pinnedRect.midY
@@ -1940,8 +2050,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         let circleRadius: CGFloat = 12
 
         // 1) 顶部堆叠优先检测
-        if !pinnedTopIndices.isEmpty {
-            for (stackIdx, aIndex) in pinnedTopIndices.enumerated() {
+        if !pinnedTopRecordUUIDs.isEmpty {
+            for (stackIdx, uuid) in pinnedTopRecordUUIDs.enumerated() {
+                guard let aIndex = resolveIndex(uuid) else { continue }
                 let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                 let center = CGPoint(x: pinnedRect.maxX - circleRadius - 8, y: pinnedRect.midY)
                 let dx = worldPoint.x - center.x
@@ -1950,8 +2061,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             }
         }
         // 2) 底部堆叠检测
-        if !pinnedBottomIndices.isEmpty {
-            for (stackIdx, aIndex) in pinnedBottomIndices.enumerated() {
+        if !pinnedBottomRecordUUIDs.isEmpty {
+            for (stackIdx, uuid) in pinnedBottomRecordUUIDs.enumerated() {
+                guard let aIndex = resolveIndex(uuid) else { continue }
                 let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                 let center = CGPoint(x: pinnedRect.maxX - circleRadius - 8, y: pinnedRect.midY)
                 let dx = worldPoint.x - center.x
@@ -1960,7 +2072,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             }
         }
         // 3) 单锚贴边
-        if let aIndex = anchoredIndex, anchoredEdge != .none {
+        if let uuid = anchoredRecordUUID, anchoredEdge != .none, let aIndex = resolveIndex(uuid) {
             let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
             let center = CGPoint(x: pinnedRect.maxX - circleRadius - 8, y: pinnedRect.midY)
             let dx = worldPoint.x - center.x
@@ -1974,9 +2086,10 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
               displayIndex < displayItems.count else { return nil }
         guard case .record(let recordIndex) = displayItems[displayIndex] else { return nil }
         
-        if pinnedTopIndices.contains(recordIndex)
-            || pinnedBottomIndices.contains(recordIndex)
-            || (anchoredIndex == recordIndex && anchoredEdge != .none) {
+        guard let recordUUID = uuidForIndex(recordIndex) else { return nil }
+        if pinnedTopRecordUUIDs.contains(recordUUID)
+            || pinnedBottomRecordUUIDs.contains(recordUUID)
+            || (anchoredRecordUUID == recordUUID && anchoredEdge != .none) {
             return nil
         }
         
@@ -2005,6 +2118,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             barSize: CGSize(width: 520, height: 32),
             align: .center,
             overflow: .scaleDown,
+            useRoundedCorners: false,
             zoomScale: zoomScale,
             threads: threads,
             selectedThreadUUID: selectedThreadUUID,
@@ -2118,16 +2232,23 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                     touchResponders[touch] = RedTapBlocker()
                     continue
                 }
+                
+                guard let redUUID = uuidForIndex(redIndex) else {
+                    Debugger.error("🧨 [红圈点击] index 越界：#\(redIndex) records.count=\(records.count)")
+                    class RedTapBlocker: TouchResponder { func handleMove(touch: UITouch, in view: UIView) {}; func handleEnd(touch: UITouch) {} }
+                    touchResponders[touch] = RedTapBlocker()
+                    continue
+                }
 
-                if selectedIndices.contains(redIndex) {
+                if selectedRecordUUIDs.contains(redUUID) {
                     // 取消被选中状态（多选）
-                    selectedIndices.remove(redIndex)
-                    popSelected(redIndex)
+                    selectedRecordUUIDs.remove(redUUID)
+                    popSelected(redUUID)
                     Debugger.log("🔴 [红圈点击] 离开被选中: #\(redIndex)")
                 } else {
                     // 进入被选中状态（多选）
-                    selectedIndices.insert(redIndex)
-                    pushSelected(redIndex)
+                    selectedRecordUUIDs.insert(redUUID)
+                    pushSelected(redUUID)
                     Debugger.success("🔴 [红圈点击] 进入被选中: #\(redIndex)")
                 }
                 // 已通过栈处理锚定
@@ -2145,20 +2266,21 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             if let tappedIndex = checkCircleTap(at: touchLocation) {
                 // 创建圆圈响应者
                 let record = records[tappedIndex]
+                let tappedUUID = record.uuid
                 let responder = CircleResponder(
                     circleIndex: tappedIndex,
                     record: record,
                     initialLocation: touchLocation
                 )
                 touchResponders[touch] = responder
-                createLineState(for: touch, circleIndex: tappedIndex, point: touchLocation)
+                createLineState(for: touch, circleRecordUUID: tappedUUID, point: touchLocation)
 
                 // 明确打印：绿色圆圈被点击
                 Debugger.log("🟢 [绿圈点击] 行: #\(tappedIndex)")
 
                 if linkingState == nil {
-                    linkingState = LinkingState(mode: .green, sourceIndex: tappedIndex, greenTouchCount: 1)
-                    pushLinking(tappedIndex)
+                    linkingState = LinkingState(mode: .green, sourceUUID: tappedUUID, greenTouchCount: 1)
+                    pushLinking(tappedUUID)
                 } else if var ls = linkingState {
                     ls.greenTouchCount += 1
                     linkingState = ls
@@ -2243,24 +2365,29 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 // 在移除连线状态前，检查末端是否命中“另一行”的绿色圆圈
                 if let state = circleLineStates[touch] {
                     let endPoint = state.touchPoint
-                    if let hitIndex = circleIndexAt(worldPoint: endPoint), hitIndex != state.circleIndex {
+                    if let hitIndex = circleIndexAt(worldPoint: endPoint),
+                       let hitUUID = uuidForIndex(hitIndex),
+                       hitUUID != state.circleRecordUUID
+                    {
                         Debugger.log("🟡 [连线结束命中] 行: #\(hitIndex)")
                         // 命中另一行绿色圆圈：将 Edge 写入选中文件夹下的 edgeStore1.txt
-                        let src = state.circleIndex
-                        if src >= 0, src < records.count, hitIndex >= 0, hitIndex < records.count {
-                            let edge = Edge(source: records[src], target: records[hitIndex])
+                        if let srcIndex = resolveIndex(state.circleRecordUUID),
+                           srcIndex >= 0, srcIndex < records.count,
+                           hitIndex >= 0, hitIndex < records.count
+                        {
+                            let edge = Edge(source: records[srcIndex], target: records[hitIndex])
                             if let json = edge.toJSONString() {
                                 Debugger.log("🟩 Edge: \(json)")
                             }
                             let result = EdgeFileWriter.appendEdgeToFolderStore(edge)
                             switch result {
                             case .success:
-                                Debugger.success("🟩💾 Edge 已写入 edgeStore1.txt: #\(src) → #\(hitIndex)")
+                                Debugger.success("🟩💾 Edge 已写入 edgeStore1.txt: #\(srcIndex) → #\(hitIndex)")
                             case .failure(let err):
                                 Debugger.error("🟩💾 Edge 写入失败: \(err.localizedDescription)")
                             }
                         } else {
-                            Debugger.error("🟩 Edge 写入失败：索引越界 src=#\(state.circleIndex) dst=#\(hitIndex)")
+                            Debugger.error("🟩 Edge 写入失败：索引越界 srcUUID=\(String(state.circleRecordUUID.prefix(8)))… dst=#\(hitIndex)")
                         }
                     } else {
                         Debugger.log("🟡 [连线结束]")
@@ -2273,8 +2400,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 if var ls = linkingState, ls.mode == .green {
                     ls.greenTouchCount = max(0, ls.greenTouchCount - 1)
                     if ls.greenTouchCount == 0 {
-                        Debugger.log("� [连线结束] 源: #\(ls.sourceIndex)")
-                        popLinking(ls.sourceIndex)
+                        Debugger.log("🟡 [连线结束] 源: uuid=\(String(ls.sourceUUID.prefix(8)))…")
+                        popLinking(ls.sourceUUID)
                         linkingState = nil
                     } else {
                         linkingState = ls
@@ -2315,8 +2442,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 if var ls = linkingState, ls.mode == .green {
                     ls.greenTouchCount = max(0, ls.greenTouchCount - 1)
                     if ls.greenTouchCount == 0 {
-                        Debugger.log("� [连线取消] 源: #\(ls.sourceIndex)")
-                        popLinking(ls.sourceIndex)
+                        Debugger.log("🟡 [连线取消] 源: uuid=\(String(ls.sourceUUID.prefix(8)))…")
+                        popLinking(ls.sourceUUID)
                         linkingState = nil
                     } else {
                         linkingState = ls
@@ -2391,7 +2518,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
 
     /// 根据当前 contentOffset 和锚定行的位置，决定是否需要在顶部或底部固定该行
     fileprivate func updateAnchorPinning(oldOffset: CGFloat, newOffset: CGFloat) {
-        guard let aIndex = anchoredIndex else {
+        guard let aUUID = anchoredRecordUUID, let aIndex = resolveIndex(aUUID) else {
             anchoredEdge = .none
             return
         }
@@ -2412,9 +2539,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         let viewportHWorld = viewportWorldSize().height
 
         // 顶部动态边界：contentOffset(newOffset) + (顶部栏目底部+间距) + 已堆叠高度
-        let topEdge = topPinnedBaseYWorld(offset: newOffset) + CGFloat(pinnedTopIndices.count) * stride
+        let topEdge = topPinnedBaseYWorld(offset: newOffset) + CGFloat(pinnedTopRecordUUIDs.count) * stride
         // 底部动态边界：contentOffset(newOffset) + viewportHWorld - edgePadding - 已堆叠高度
-        let bottomEdge = newOffset + viewportHWorld - edgePadding - CGFloat(pinnedBottomIndices.count) * stride
+        let bottomEdge = newOffset + viewportHWorld - edgePadding - CGFloat(pinnedBottomRecordUUIDs.count) * stride
         
         // 到达边缘则固定；在可见区域内部则不固定
         if itemMinY < topEdge { // 将要越过“动态上边缘”（若有堆叠则为堆叠底边）
@@ -2436,17 +2563,17 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         switch anchoredEdge {
         case .top:
             // 若顶部已有堆叠悬浮，则将单锚（绿圈）放置在堆叠之后的第一个槽位，避免与堆叠重叠
-            if !pinnedTopIndices.isEmpty {
+            if !pinnedTopRecordUUIDs.isEmpty {
                 pinnedMinY = topPinnedBaseYWorld(offset: contentOffset)
-                    + CGFloat(pinnedTopIndices.count) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+                    + CGFloat(pinnedTopRecordUUIDs.count) * (EventEntity.itemHeight + EventEntity.itemSpacing)
             } else {
                 pinnedMinY = topPinnedBaseYWorld(offset: contentOffset)
             }
         case .bottom:
             // 若底部已有堆叠悬浮，则将单锚（绿圈）放置在堆叠之上的第一个槽位，避免与堆叠重叠
-            if !pinnedBottomIndices.isEmpty {
+            if !pinnedBottomRecordUUIDs.isEmpty {
                 pinnedMinY = contentOffset + viewportHWorld - edgePadding - EventEntity.itemHeight
-                    - CGFloat(pinnedBottomIndices.count) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+                    - CGFloat(pinnedBottomRecordUUIDs.count) * (EventEntity.itemHeight + EventEntity.itemSpacing)
             } else {
                 pinnedMinY = contentOffset + viewportHWorld - edgePadding - EventEntity.itemHeight
             }
@@ -3056,7 +3183,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             context.setLineDash(phase: 0, lengths: [4, 3])
             context.setStrokeColor(UIColor.systemGreen.withAlphaComponent(0.7).cgColor)
             for state in circleLineStates.values {
-                guard let circleCenter = circleCenter(for: state.circleIndex, in: drawingBounds) else { continue }
+                guard let srcIndex = resolveIndex(state.circleRecordUUID) else { continue }
+                guard let circleCenter = circleCenter(for: srcIndex, in: drawingBounds) else { continue }
                 context.beginPath()
                 context.move(to: circleCenter)
                 context.addLine(to: state.touchPoint)
@@ -3070,7 +3198,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         if !circleLineStates.isEmpty {
             var highlightIndices = Set<Int>()
             for state in circleLineStates.values {
-                if let idx = indexAt(worldPoint: state.touchPoint), idx >= 0, idx < records.count, idx != state.circleIndex {
+                guard let srcIndex = resolveIndex(state.circleRecordUUID) else { continue }
+                if let idx = indexAt(worldPoint: state.touchPoint), idx >= 0, idx < records.count, idx != srcIndex {
                     highlightIndices.insert(idx)
                 }
             }
@@ -3120,10 +3249,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         }
         
         // 黄色高亮：连线状态下，源行使用黄色覆盖以示区分（置于蓝色之上以强调连线）
-        if let ls = linkingState, ls.sourceIndex >= 0, ls.sourceIndex < records.count {
+        if let ls = linkingState, let idx = resolveIndex(ls.sourceUUID), idx >= 0, idx < records.count {
             context.saveGState()
             let overlayColor = UIColor.systemYellow.withAlphaComponent(0.18).cgColor
-            let idx = ls.sourceIndex
             let rectToHighlight: CGRect
             if let stackPos = pinnedTopIndices.firstIndex(of: idx) {
                 rectToHighlight = anchoredPinnedRect(in: drawingBounds, recordIndex: idx, stackOffset: stackPos)
@@ -3292,6 +3420,7 @@ class EventListDrawViewMac: NSView {
             barSize: CGSize(width: 520, height: 32),
             align: .center,
             overflow: .scaleDown,
+            useRoundedCorners: false,
             zoomScale: zoomScale,
             threads: threads,
             selectedThreadUUID: selectedThreadUUID,
@@ -4019,6 +4148,7 @@ class EventListDrawViewMac: NSView {
             barSize: CGSize(width: 520, height: 32),
             align: .center,
             overflow: .scaleDown,
+            useRoundedCorners: false,
             zoomScale: zoomScale,
             threads: threads,
             selectedThreadUUID: selectedThreadUUID,

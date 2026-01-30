@@ -85,6 +85,9 @@ struct EventListHudBar {
         /// 屏幕太窄时的处理策略
         var overflow: OverflowPolicy
         
+        /// 是否启用圆角（外框/控件/下拉列表）
+        var useRoundedCorners: Bool
+        
         var zoomScale: CGFloat
         var threads: [Thread]
         var selectedThreadUUID: String?
@@ -100,60 +103,68 @@ struct EventListHudBar {
     mutating func draw(context: CGContext, input: Input) {
         // 顶部栏目固定在上方：不再依赖 pinned 冻结区避让（避免循环依赖）
         let topAvoidY = input.safeInsets.top + 8
-        let screenLeft = input.safeInsets.left + 12
-        let screenRight = input.bounds.width - input.safeInsets.right - 12
+        let screenLeft = input.safeInsets.left
+        let screenRight = input.bounds.width - input.safeInsets.right
         let availableW = max(0, screenRight - screenLeft)
         
         let s = max(input.zoomScale, 0.0001)
         let scalePercent = Int((s * 100).rounded())
         
-        // 显式栏目尺寸 + 窄屏策略（本次使用 scaleDown）
-        let baseW = max(1, input.barSize.width)
-        let baseH = max(1, input.barSize.height)
-        let scaleFactor: CGFloat = {
-            switch input.overflow {
-            case .scaleDown:
-                return min(1, availableW / baseW)
-            case .clamp:
-                return 1
-            case .ellipsis:
-                return 1
-            }
-        }()
-        let screenW: CGFloat = {
-            switch input.overflow {
-            case .scaleDown:
-                return baseW * scaleFactor
-            case .clamp:
-                return min(baseW, availableW)
-            case .ellipsis:
-                return min(baseW, availableW)
-            }
-        }()
-        let screenH: CGFloat = baseH * scaleFactor
+        // 内容布局基准（用于内部控件布局与字体尺寸）
+        let contentBaseW = max(1, input.barSize.width)
+        let contentBaseH = max(1, input.barSize.height)
         
-        let originXUnclamped: CGFloat = {
+        // 顶部栏目外框：使用“可用宽度”全宽铺满（只保留左右 12pt 边距）
+        let barX = screenLeft
+        let barY = topAvoidY
+        let barW = availableW
+        let barH = contentBaseH
+        let barRectScreen = CGRect(x: barX, y: barY, width: barW, height: barH)
+        
+        // 窄屏策略：只对“内容” scaleDown；外框始终全宽
+        let contentScale: CGFloat = {
+            switch input.overflow {
+            case .scaleDown:
+                return min(1, barW / contentBaseW)
+            case .clamp:
+                return 1
+            case .ellipsis:
+                return 1
+            }
+        }()
+        let contentWScreen = contentBaseW * contentScale
+        let contentHScreen = contentBaseH * contentScale
+        
+        let contentOriginX: CGFloat = {
             switch input.align {
             case .left:
-                return screenLeft
+                return 0
             case .center:
-                return input.bounds.midX - screenW / 2
+                return max(0, (barW - contentWScreen) / 2)
             case .right:
-                return screenRight - screenW
+                return max(0, barW - contentWScreen)
             }
         }()
-        let originX = min(max(screenLeft, originXUnclamped), max(screenLeft, screenRight - screenW))
-        let originY = topAvoidY
+        let contentOriginY: CGFloat = max(0, (barH - contentHScreen) / 2)
         
-        // 在屏幕坐标下缓存“栏目整体区域”
-        let barRectScreen = CGRect(x: originX, y: originY, width: screenW, height: screenH)
+        // ---------- Bar background (fill + border) ----------
+        // 外框全宽：绘制在屏幕坐标（不随 contentScale 缩放）
+        #if os(iOS)
+        let barFill = UIColor.systemBackground.withAlphaComponent(0.92).cgColor
+        let barStroke = UIColor.systemGray3.withAlphaComponent(0.9).cgColor
+        #elseif os(macOS)
+        let barFill = NSColor.windowBackgroundColor.withAlphaComponent(0.92).cgColor
+        let barStroke = NSColor.separatorColor.withAlphaComponent(0.9).cgColor
+        #endif
+        let barRadius: CGFloat = input.useRoundedCorners ? 12 : 0
+        drawRoundedRect(context: context, rect: barRectScreen, radius: barRadius, fill: barFill, stroke: barStroke, lineWidth: 1)
         
-        // 进入栏目局部坐标绘制（base 520×32），统一缩放/平移
+        // 进入内容局部坐标绘制（base 520×32），内容可 scaleDown
         context.saveGState()
-        context.translateBy(x: originX, y: originY)
-        context.scaleBy(x: scaleFactor, y: scaleFactor)
+        context.translateBy(x: barX + contentOriginX, y: barY + contentOriginY)
+        context.scaleBy(x: contentScale, y: contentScale)
         
-        let barRectBase = CGRect(x: 0, y: 0, width: baseW, height: baseH)
+        let barRectBase = CGRect(x: 0, y: 0, width: contentBaseW, height: contentBaseH)
         
         // ---------- Geometry (compute first; draw later) ----------
         #if os(iOS)
@@ -236,22 +247,12 @@ struct EventListHudBar {
         let threadRectBase = CGRect(x: innerLeft, y: barRectBase.minY, width: threadW, height: controlH)
         let typeRectBase = CGRect(x: threadRectBase.maxX + 10, y: barRectBase.minY, width: typeW, height: controlH)
 
-        // ---------- Bar background (fill + border) ----------
-        // “栏目”的整体区域：覆盖 Thread/Type/%/复位 同一行
-        #if os(iOS)
-        let barFill = UIColor.systemBackground.withAlphaComponent(0.92).cgColor
-        let barStroke = UIColor.systemGray3.withAlphaComponent(0.9).cgColor
-        #elseif os(macOS)
-        let barFill = NSColor.windowBackgroundColor.withAlphaComponent(0.92).cgColor
-        let barStroke = NSColor.separatorColor.withAlphaComponent(0.9).cgColor
-        #endif
-        drawRoundedRect(context: context, rect: barRectBase, radius: 12, fill: barFill, stroke: barStroke, lineWidth: 1)
-
         // ---------- Draw controls ----------
+        let ctlRadius: CGFloat = input.useRoundedCorners ? 8 : 0
         drawRoundedRect(
             context: context,
             rect: resetRectBase,
-            radius: 8,
+            radius: ctlRadius,
             fill: btnFillColorActive.cgColor,
             stroke: btnStrokeColor.cgColor,
             lineWidth: 1
@@ -269,7 +270,7 @@ struct EventListHudBar {
         drawRoundedRect(
             context: context,
             rect: threadRectBase,
-            radius: 8,
+            radius: ctlRadius,
             fill: (state.dropdown == .thread ? ctlFillActive : ctlFillIdle).cgColor,
             stroke: ctlStroke.cgColor,
             lineWidth: 1
@@ -286,7 +287,7 @@ struct EventListHudBar {
         drawRoundedRect(
             context: context,
             rect: typeRectBase,
-            radius: 8,
+            radius: ctlRadius,
             fill: (state.dropdown == .type ? ctlFillActive : ctlFillIdle).cgColor,
             stroke: ctlStroke.cgColor,
             lineWidth: 1
@@ -321,7 +322,8 @@ struct EventListHudBar {
                 let rowSep = NSColor.separatorColor.withAlphaComponent(0.5).cgColor
                 #endif
                 
-                drawRoundedRect(context: context, rect: rect, radius: 10, fill: bg, stroke: sep, lineWidth: 1)
+                let ddRadius: CGFloat = input.useRoundedCorners ? 10 : 0
+                drawRoundedRect(context: context, rect: rect, radius: ddRadius, fill: bg, stroke: sep, lineWidth: 1)
                 
                 for (i, row) in rows.enumerated() {
                     let r = CGRect(x: rect.minX, y: rect.minY + CGFloat(i) * rowH, width: rect.width, height: rowH)
@@ -365,13 +367,13 @@ struct EventListHudBar {
         // 退出栏目局部绘制
         context.restoreGState()
         
-        // base -> screen rect 映射
+        // base -> screen rect 映射（用于命中）
         func mapRect(_ r: CGRect) -> CGRect {
             CGRect(
-                x: originX + r.minX * scaleFactor,
-                y: originY + r.minY * scaleFactor,
-                width: r.width * scaleFactor,
-                height: r.height * scaleFactor
+                x: barX + contentOriginX + r.minX * contentScale,
+                y: barY + contentOriginY + r.minY * contentScale,
+                width: r.width * contentScale,
+                height: r.height * contentScale
             )
         }
         
