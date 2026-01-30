@@ -957,27 +957,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// pinch 过程中用于诊断：按 scale bucket 降采样
     private var lastIndentRuntimeBucket: Int? = nil
     
-    // MARK: - HUD (iOS, screen-space)
-    private struct HudLayout {
-        var threadRect: CGRect = .zero
-        var typeRect: CGRect = .zero
-        var percentRect: CGRect = .zero
-        var resetRect: CGRect = .zero
-        var dropdownRect: CGRect = .zero
-    }
-    private var lastHudLayout: HudLayout = .init()
-    
-    enum HudDropdown {
-        case none
-        case thread
-        case type
-    }
-    
-    /// HUD 下拉当前状态（屏幕坐标 UI）
-    private var hudDropdown: HudDropdown = .none { didSet { setNeedsDisplay() } }
-    /// thread 下拉分页起点（包含“全部”项）
-    private var threadDropdownStart: Int = 0 { didSet { setNeedsDisplay() } }
-    fileprivate var isHudDropdownOpen: Bool { hudDropdown != .none }
+    // MARK: - HUD (iOS, screen-space) - TopBar “栏目”
+    private var hudBar: EventListHudBar = .init()
+    fileprivate var isHudDropdownOpen: Bool { hudBar.isDropdownOpen }
     
     /// 外部筛选单一真源（来自 RecordList）
     var selectedThreadUUID: String? = nil { didSet { setNeedsDisplay() } }
@@ -1001,186 +983,18 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         return bottomWorld * zoomScale
     }
     
-    /// 在屏幕坐标系绘制 HUD（百分比 + 复位），并缓存按钮 rect 用于命中
+    /// 在屏幕坐标系绘制顶部栏目（Thread/Type 下拉 + 缩放% + 复位）
     private func drawHUDScreenSpace(context: CGContext) {
-        let s = max(zoomScale, 0.0001)
-        let scalePercent = Int((s * 100).rounded())
-        
-        let safeTop = safeAreaInsets.top
-        let safeLeft = safeAreaInsets.left
-        let safeRight = safeAreaInsets.right
-        let topAvoidY = max(safeTop + 8, topFrozenScreenBottomY() + 8)
-        let rightX = bounds.width - safeRight - 12
-        let leftX = safeLeft + 12
-        
-        // 复位按钮（自绘）
-        let buttonTitle = "复位" as NSString
-        let btnFont = UIFont.systemFont(ofSize: 12, weight: .semibold)
-        let btnAttrs: [NSAttributedString.Key: Any] = [
-            .font: btnFont,
-            .foregroundColor: UIColor.label
-        ]
-        let btnTextSize = buttonTitle.size(withAttributes: btnAttrs)
-        let btnPaddingX: CGFloat = 10
-        let btnPaddingY: CGFloat = 6
-        let btnW = btnTextSize.width + btnPaddingX * 2
-        let btnH = btnTextSize.height + btnPaddingY * 2
-        let btnRect = CGRect(x: rightX - btnW, y: topAvoidY, width: btnW, height: btnH)
-        
-        let btnPath = UIBezierPath(roundedRect: btnRect, cornerRadius: 8)
-        context.saveGState()
-        context.addPath(btnPath.cgPath)
-        context.setFillColor(UIColor.systemGray5.cgColor)
-        context.fillPath()
-        context.addPath(btnPath.cgPath)
-        context.setStrokeColor(UIColor.systemGray3.cgColor)
-        context.setLineWidth(1)
-        context.strokePath()
-        
-        let btnTextRect = CGRect(
-            x: btnRect.midX - btnTextSize.width / 2,
-            y: btnRect.midY - btnTextSize.height / 2,
-            width: btnTextSize.width,
-            height: btnTextSize.height
+        let input = EventListHudBar.Input(
+            bounds: bounds,
+            safeInsets: EventListHudBar.SafeInsets(top: safeAreaInsets.top, left: safeAreaInsets.left, right: safeAreaInsets.right),
+            topFrozenBottomY: topFrozenScreenBottomY(),
+            zoomScale: zoomScale,
+            threads: threads,
+            selectedThreadUUID: selectedThreadUUID,
+            selectedRecordType: selectedRecordType
         )
-        buttonTitle.draw(in: btnTextRect, withAttributes: btnAttrs)
-        context.restoreGState()
-        
-        // 百分比文本（按钮左侧）
-        let percentText = "\(scalePercent)%" as NSString
-        let percentAttrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular),
-            .foregroundColor: UIColor.secondaryLabel
-        ]
-        let percentSize = percentText.size(withAttributes: percentAttrs)
-        let percentRect = CGRect(
-            x: btnRect.minX - 8 - percentSize.width,
-            y: btnRect.midY - percentSize.height / 2,
-            width: percentSize.width,
-            height: percentSize.height
-        )
-        percentText.draw(in: percentRect, withAttributes: percentAttrs)
-        
-        // 左侧：Thread / Type “下拉框”（自绘外观 + 自绘展开列表）
-        let controlH = btnRect.height
-        let controlCorner: CGFloat = 8
-        let controlPaddingX: CGFloat = 10
-        
-        func drawControl(title: String, in rect: CGRect, isActive: Bool) {
-            let path = UIBezierPath(roundedRect: rect, cornerRadius: controlCorner)
-            context.saveGState()
-            context.addPath(path.cgPath)
-            context.setFillColor((isActive ? UIColor.systemGray4 : UIColor.systemGray6).cgColor)
-            context.fillPath()
-            context.addPath(path.cgPath)
-            context.setStrokeColor(UIColor.systemGray3.cgColor)
-            context.setLineWidth(1)
-            context.strokePath()
-            
-            let t = title as NSString
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: 12, weight: .semibold),
-                .foregroundColor: UIColor.label
-            ]
-            let textSize = t.size(withAttributes: attrs)
-            let textRect = CGRect(
-                x: rect.minX + controlPaddingX,
-                y: rect.midY - textSize.height / 2,
-                width: max(0, rect.width - controlPaddingX * 2),
-                height: textSize.height
-            )
-            t.draw(in: textRect, withAttributes: attrs)
-            context.restoreGState()
-        }
-        
-        let threadTitle: String = {
-            guard let uuid = selectedThreadUUID else { return "Thread: 全部" }
-            return "Thread: " + (threads.first(where: { $0.uuid == uuid })?.title ?? uuid.prefix(6) + "…")
-        }()
-        let typeTitle: String = {
-            guard let t = selectedRecordType else { return "Type: 全部" }
-            return "Type: " + t.rawValue
-        }()
-        
-        // 左侧可用宽度：避免与右侧(percent+reset)重叠
-        let rightGroupLeft = percentRect.minX
-        let leftMaxW = max(0, rightGroupLeft - 12 - leftX)
-        let threadW = min(220, max(140, leftMaxW * 0.62))
-        let typeW = min(140, max(90, leftMaxW - threadW - 10))
-        
-        let threadRect = CGRect(x: leftX, y: topAvoidY, width: threadW, height: controlH)
-        let typeRect = CGRect(x: threadRect.maxX + 10, y: topAvoidY, width: typeW, height: controlH)
-        
-        drawControl(title: threadTitle, in: threadRect, isActive: hudDropdown == .thread)
-        drawControl(title: typeTitle, in: typeRect, isActive: hudDropdown == .type)
-        
-        // 下拉列表（自绘）
-        var dropdownRect: CGRect = .zero
-        if hudDropdown != .none {
-            let rowH: CGFloat = 28
-            let pageSize = 10
-            
-            func drawDropdownList(anchorRect: CGRect, rows: [(title: String, isNav: Bool)], width: CGFloat) {
-                let listH = CGFloat(rows.count) * rowH
-                let rect = CGRect(x: anchorRect.minX, y: anchorRect.maxY + 6, width: width, height: listH)
-                dropdownRect = rect
-                
-                let path = UIBezierPath(roundedRect: rect, cornerRadius: 10)
-                context.saveGState()
-                context.addPath(path.cgPath)
-                context.setFillColor(UIColor.systemBackground.withAlphaComponent(0.98).cgColor)
-                context.fillPath()
-                context.addPath(path.cgPath)
-                context.setStrokeColor(UIColor.systemGray3.cgColor)
-                context.setLineWidth(1)
-                context.strokePath()
-                
-                for (i, row) in rows.enumerated() {
-                    let r = CGRect(x: rect.minX, y: rect.minY + CGFloat(i) * rowH, width: rect.width, height: rowH)
-                    if i > 0 {
-                        context.setStrokeColor(UIColor.systemGray5.cgColor)
-                        context.setLineWidth(1 / UIScreen.main.scale)
-                        context.beginPath()
-                        context.move(to: CGPoint(x: r.minX + 10, y: r.minY))
-                        context.addLine(to: CGPoint(x: r.maxX - 10, y: r.minY))
-                        context.strokePath()
-                    }
-                    let t = row.title as NSString
-                    let attrs: [NSAttributedString.Key: Any] = [
-                        .font: UIFont.systemFont(ofSize: 13, weight: row.isNav ? .semibold : .regular),
-                        .foregroundColor: row.isNav ? UIColor.secondaryLabel : UIColor.label
-                    ]
-                    let textRect = r.insetBy(dx: 12, dy: 6)
-                    t.draw(in: textRect, withAttributes: attrs)
-                }
-                context.restoreGState()
-            }
-            
-            switch hudDropdown {
-            case .thread:
-                let entries: [(String, String?)] = [("全部", nil)] + threads.map { ($0.title, $0.uuid) }
-                var rows: [(title: String, isNav: Bool)] = []
-                if threadDropdownStart > 0 { rows.append(("↑ 上一页", true)) }
-                let slice = entries.dropFirst(threadDropdownStart).prefix(pageSize)
-                rows.append(contentsOf: slice.map { ($0.0, false) })
-                if threadDropdownStart + pageSize < entries.count { rows.append(("↓ 下一页", true)) }
-                drawDropdownList(anchorRect: threadRect, rows: rows, width: threadRect.width)
-            case .type:
-                let entries: [(String, Record.RecordType?)] = [("全部", nil), ("cue", .cue), ("move", .move)]
-                let rows = entries.map { (title: $0.0, isNav: false) }
-                drawDropdownList(anchorRect: typeRect, rows: rows, width: typeRect.width)
-            case .none:
-                break
-            }
-        }
-        
-        lastHudLayout = HudLayout(
-            threadRect: threadRect,
-            typeRect: typeRect,
-            percentRect: percentRect,
-            resetRect: btnRect,
-            dropdownRect: dropdownRect
-        )
+        hudBar.draw(context: context, input: input)
     }
 
     var records: [Record] = [] {
@@ -2162,78 +1976,62 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         // 任何新触摸开始都立即停止惯性，避免“惯性+手指接管”叠加
         stopDeceleration()
         
-        // HUD 命中优先：点到“复位”则吞掉触摸，避免误触发圆圈/滚动
+        // HUD 命中优先（包含 dropdown 打开时点击外部自动关闭并吞掉）
         class HudTapResponder: TouchResponder {
             func handleMove(touch: UITouch, in view: UIView) {}
             func handleEnd(touch: UITouch) {}
         }
+        let hudInput = EventListHudBar.Input(
+            bounds: bounds,
+            safeInsets: EventListHudBar.SafeInsets(top: safeAreaInsets.top, left: safeAreaInsets.left, right: safeAreaInsets.right),
+            topFrozenBottomY: topFrozenScreenBottomY(),
+            zoomScale: zoomScale,
+            threads: threads,
+            selectedThreadUUID: selectedThreadUUID,
+            selectedRecordType: selectedRecordType
+        )
         for touch in touches {
             let p = touch.location(in: self)
-            if lastHudLayout.resetRect.contains(p) {
+            let action = hudBar.hitTest(point: p, input: hudInput)
+            guard action != .none else { continue }
+            
+            switch action {
+            case .reset:
+                hudBar.state.dropdown = .none
                 setCameraFromExternal(.default, animated: false)
-                touchResponders[touch] = HudTapResponder()
-                continue
+                
+            case .toggleThreadDropdown:
+                hudBar.state.dropdown = (hudBar.state.dropdown == .thread) ? .none : .thread
+                
+            case .toggleTypeDropdown:
+                hudBar.state.dropdown = (hudBar.state.dropdown == .type) ? .none : .type
+                
+            case .closeDropdown:
+                hudBar.state.dropdown = .none
+                
+            case .threadPageUp:
+                hudBar.state.threadPageStart = max(0, hudBar.state.threadPageStart - 10)
+                
+            case .threadPageDown:
+                let entriesCount = 1 + threads.count
+                let maxStart = max(0, entriesCount - 1)
+                hudBar.state.threadPageStart = min(maxStart, hudBar.state.threadPageStart + 10)
+                
+            case .selectThread(let uuid):
+                selectedThreadUUID = uuid
+                hudBar.state.dropdown = .none
+                onFilterChanged?(selectedThreadUUID, selectedRecordType)
+                
+            case .selectType(let t):
+                selectedRecordType = t
+                hudBar.state.dropdown = .none
+                onFilterChanged?(selectedThreadUUID, selectedRecordType)
+                
+            case .none:
+                break
             }
             
-            // Thread/Type 下拉命中
-            if lastHudLayout.threadRect.contains(p) {
-                hudDropdown = (hudDropdown == .thread) ? .none : .thread
-                touchResponders[touch] = HudTapResponder()
-                continue
-            }
-            if lastHudLayout.typeRect.contains(p) {
-                hudDropdown = (hudDropdown == .type) ? .none : .type
-                touchResponders[touch] = HudTapResponder()
-                continue
-            }
-            
-            // 下拉列表命中（分页/选择）
-            if hudDropdown != .none, lastHudLayout.dropdownRect.contains(p) {
-                let rowH: CGFloat = 28
-                let localY = p.y - lastHudLayout.dropdownRect.minY
-                let row = max(0, Int(floor(localY / rowH)))
-                
-                switch hudDropdown {
-                case .thread:
-                    let entries: [(String, String?)] = [("全部", nil)] + threads.map { ($0.title, $0.uuid) }
-                    let pageSize = 10
-                    var rows: [String] = []
-                    if threadDropdownStart > 0 { rows.append("↑ 上一页") }
-                    let slice = entries.dropFirst(threadDropdownStart).prefix(pageSize).map { $0.0 }
-                    rows.append(contentsOf: slice)
-                    if threadDropdownStart + pageSize < entries.count { rows.append("↓ 下一页") }
-                    guard row < rows.count else { break }
-                    let tapped = rows[row]
-                    if tapped.hasPrefix("↑") {
-                        threadDropdownStart = max(0, threadDropdownStart - pageSize)
-                    } else if tapped.hasPrefix("↓") {
-                        threadDropdownStart = min(max(0, entries.count - 1), threadDropdownStart + pageSize)
-                    } else {
-                        // 计算实际索引并选中
-                        let hasUp = threadDropdownStart > 0
-                        let idxInSlice = row - (hasUp ? 1 : 0)
-                        let realIndex = threadDropdownStart + idxInSlice
-                        if realIndex >= 0, realIndex < entries.count {
-                            selectedThreadUUID = entries[realIndex].1
-                            hudDropdown = .none
-                            onFilterChanged?(selectedThreadUUID, selectedRecordType)
-                        }
-                    }
-                    
-                case .type:
-                    let entries: [(String, Record.RecordType?)] = [("全部", nil), ("cue", .cue), ("move", .move)]
-                    if row >= 0, row < entries.count {
-                        selectedRecordType = entries[row].1
-                        hudDropdown = .none
-                        onFilterChanged?(selectedThreadUUID, selectedRecordType)
-                    }
-                case .none:
-                    break
-                }
-                
-                touchResponders[touch] = HudTapResponder()
-                continue
-            }
+            touchResponders[touch] = HudTapResponder()
         }
 
         // 为每个触摸点分配响应者
@@ -3448,192 +3246,25 @@ class EventListDrawViewMac: NSView {
     private var contentOffsetX: CGFloat = 0
     var onCameraChanged: ((EventListCamera) -> Void)? = nil
     
-    // MARK: - HUD (macOS, screen-space)
-    private struct HudLayout {
-        var threadRect: CGRect = .zero
-        var typeRect: CGRect = .zero
-        var percentRect: CGRect = .zero
-        var resetRect: CGRect = .zero
-        var dropdownRect: CGRect = .zero
-    }
-    private var lastHudLayout: HudLayout = .init()
-    
-    enum HudDropdown {
-        case none
-        case thread
-        case type
-    }
-    private var hudDropdown: HudDropdown = .none { didSet { needsDisplay = true } }
-    private var threadDropdownStart: Int = 0 { didSet { needsDisplay = true } }
-    fileprivate var isHudDropdownOpen: Bool { hudDropdown != .none }
+    // MARK: - HUD (macOS, screen-space) - TopBar “栏目”
+    private var hudBar: EventListHudBar = .init()
+    fileprivate var isHudDropdownOpen: Bool { hudBar.isDropdownOpen }
     
     var selectedThreadUUID: String? = nil { didSet { needsDisplay = true } }
     var selectedRecordType: Record.RecordType? = nil { didSet { needsDisplay = true } }
     var onFilterChanged: ((String?, Record.RecordType?) -> Void)? = nil
     
     private func drawHUDScreenSpace(context: CGContext) {
-        let s = max(zoomScale, 0.0001)
-        let scalePercent = Int((s * 100).rounded())
-        
-        let topY: CGFloat = 8
-        let rightX = bounds.width - 12
-        let leftX: CGFloat = 12
-        
-        // 复位按钮（自绘）
-        let buttonTitle = "复位" as NSString
-        let btnFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        let btnAttrs: [NSAttributedString.Key: Any] = [
-            .font: btnFont,
-            .foregroundColor: NSColor.labelColor
-        ]
-        let btnTextSize = buttonTitle.size(withAttributes: btnAttrs)
-        let btnPaddingX: CGFloat = 10
-        let btnPaddingY: CGFloat = 6
-        let btnW = btnTextSize.width + btnPaddingX * 2
-        let btnH = btnTextSize.height + btnPaddingY * 2
-        let btnRect = CGRect(x: rightX - btnW, y: topY, width: btnW, height: btnH)
-        
-        let path = NSBezierPath(roundedRect: btnRect, xRadius: 8, yRadius: 8)
-        context.saveGState()
-        context.addPath(path.cgPath)
-        context.setFillColor(NSColor.controlBackgroundColor.cgColor)
-        context.fillPath()
-        context.addPath(path.cgPath)
-        context.setStrokeColor(NSColor.separatorColor.cgColor)
-        context.setLineWidth(1)
-        context.strokePath()
-        
-        let btnTextRect = CGRect(
-            x: btnRect.midX - btnTextSize.width / 2,
-            y: btnRect.midY - btnTextSize.height / 2,
-            width: btnTextSize.width,
-            height: btnTextSize.height
+        let input = EventListHudBar.Input(
+            bounds: bounds,
+            safeInsets: .zero,
+            topFrozenBottomY: 0,
+            zoomScale: zoomScale,
+            threads: threads,
+            selectedThreadUUID: selectedThreadUUID,
+            selectedRecordType: selectedRecordType
         )
-        buttonTitle.draw(in: btnTextRect, withAttributes: btnAttrs)
-        context.restoreGState()
-        
-        // 百分比文本（按钮左侧）
-        let percentText = "\(scalePercent)%" as NSString
-        let percentAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular),
-            .foregroundColor: NSColor.secondaryLabelColor
-        ]
-        let percentSize = percentText.size(withAttributes: percentAttrs)
-        let percentRect = CGRect(
-            x: btnRect.minX - 8 - percentSize.width,
-            y: btnRect.midY - percentSize.height / 2,
-            width: percentSize.width,
-            height: percentSize.height
-        )
-        percentText.draw(in: percentRect, withAttributes: percentAttrs)
-        
-        // 左侧：Thread / Type 下拉（自绘）
-        func drawControl(title: String, in rect: CGRect, isActive: Bool) {
-            let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
-            context.saveGState()
-            context.addPath(path.cgPath)
-            context.setFillColor((isActive ? NSColor.controlColor : NSColor.windowBackgroundColor).cgColor)
-            context.fillPath()
-            context.addPath(path.cgPath)
-            context.setStrokeColor(NSColor.separatorColor.cgColor)
-            context.setLineWidth(1)
-            context.strokePath()
-            
-            let t = title as NSString
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
-                .foregroundColor: NSColor.labelColor
-            ]
-            let textRect = rect.insetBy(dx: 10, dy: 6)
-            t.draw(in: textRect, withAttributes: attrs)
-            context.restoreGState()
-        }
-        
-        let threadTitle: String = {
-            guard let uuid = selectedThreadUUID else { return "Thread: 全部" }
-            return "Thread: " + (threads.first(where: { $0.uuid == uuid })?.title ?? String(uuid.prefix(6)) + "…")
-        }()
-        let typeTitle: String = {
-            guard let t = selectedRecordType else { return "Type: 全部" }
-            return "Type: " + t.rawValue
-        }()
-        
-        let rightGroupLeft = percentRect.minX
-        let leftMaxW = max(0, rightGroupLeft - 12 - leftX)
-        let threadW = min(220, max(140, leftMaxW * 0.62))
-        let typeW = min(140, max(90, leftMaxW - threadW - 10))
-        let controlH = btnRect.height
-        
-        let threadRect = CGRect(x: leftX, y: topY, width: threadW, height: controlH)
-        let typeRect = CGRect(x: threadRect.maxX + 10, y: topY, width: typeW, height: controlH)
-        
-        drawControl(title: threadTitle, in: threadRect, isActive: hudDropdown == .thread)
-        drawControl(title: typeTitle, in: typeRect, isActive: hudDropdown == .type)
-        
-        var dropdownRect: CGRect = .zero
-        if hudDropdown != .none {
-            let rowH: CGFloat = 28
-            let pageSize = 10
-            
-            func drawDropdownList(anchorRect: CGRect, rows: [(title: String, isNav: Bool)], width: CGFloat) {
-                let listH = CGFloat(rows.count) * rowH
-                let rect = CGRect(x: anchorRect.minX, y: anchorRect.maxY + 6, width: width, height: listH)
-                dropdownRect = rect
-                
-                let path = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
-                context.saveGState()
-                context.addPath(path.cgPath)
-                context.setFillColor(NSColor.windowBackgroundColor.withAlphaComponent(0.98).cgColor)
-                context.fillPath()
-                context.addPath(path.cgPath)
-                context.setStrokeColor(NSColor.separatorColor.cgColor)
-                context.setLineWidth(1)
-                context.strokePath()
-                
-                for (i, row) in rows.enumerated() {
-                    let r = CGRect(x: rect.minX, y: rect.minY + CGFloat(i) * rowH, width: rect.width, height: rowH)
-                    if i > 0 {
-                        context.setStrokeColor(NSColor.separatorColor.withAlphaComponent(0.5).cgColor)
-                        context.setLineWidth(1)
-                        context.beginPath()
-                        context.move(to: CGPoint(x: r.minX + 10, y: r.minY))
-                        context.addLine(to: CGPoint(x: r.maxX - 10, y: r.minY))
-                        context.strokePath()
-                    }
-                    let t = row.title as NSString
-                    let attrs: [NSAttributedString.Key: Any] = [
-                        .font: NSFont.systemFont(ofSize: 13, weight: row.isNav ? .semibold : .regular),
-                        .foregroundColor: row.isNav ? NSColor.secondaryLabelColor : NSColor.labelColor
-                    ]
-                    t.draw(in: r.insetBy(dx: 12, dy: 6), withAttributes: attrs)
-                }
-                context.restoreGState()
-            }
-            
-            switch hudDropdown {
-            case .thread:
-                let entries: [(String, String?)] = [("全部", nil)] + threads.map { ($0.title, $0.uuid) }
-                var rows: [(title: String, isNav: Bool)] = []
-                if threadDropdownStart > 0 { rows.append(("↑ 上一页", true)) }
-                let slice = entries.dropFirst(threadDropdownStart).prefix(pageSize)
-                rows.append(contentsOf: slice.map { ($0.0, false) })
-                if threadDropdownStart + pageSize < entries.count { rows.append(("↓ 下一页", true)) }
-                drawDropdownList(anchorRect: threadRect, rows: rows, width: threadRect.width)
-            case .type:
-                let rows: [(title: String, isNav: Bool)] = [("全部", false), ("cue", false), ("move", false)]
-                drawDropdownList(anchorRect: typeRect, rows: rows, width: typeRect.width)
-            case .none:
-                break
-            }
-        }
-        
-        lastHudLayout = HudLayout(
-            threadRect: threadRect,
-            typeRect: typeRect,
-            percentRect: percentRect,
-            resetRect: btnRect,
-            dropdownRect: dropdownRect
-        )
+        hudBar.draw(context: context, input: input)
     }
 
     // MARK: - Horizontal bounce / pan (macOS)
@@ -4347,64 +3978,53 @@ class EventListDrawViewMac: NSView {
     override func mouseDown(with event: NSEvent) {
         let clickLocation = convert(event.locationInWindow, from: nil)
         
-        // HUD 命中优先：复位
-        if lastHudLayout.resetRect.contains(clickLocation) {
-            setCameraFromExternal(.default, animated: false)
-            return
-        }
-        // HUD 命中：Thread/Type 下拉
-        if lastHudLayout.threadRect.contains(clickLocation) {
-            hudDropdown = (hudDropdown == .thread) ? .none : .thread
-            return
-        }
-        if lastHudLayout.typeRect.contains(clickLocation) {
-            hudDropdown = (hudDropdown == .type) ? .none : .type
-            return
-        }
-        // HUD 命中：下拉列表
-        if hudDropdown != .none, lastHudLayout.dropdownRect.contains(clickLocation) {
-            let rowH: CGFloat = 28
-            let localY = clickLocation.y - lastHudLayout.dropdownRect.minY
-            let row = max(0, Int(floor(localY / rowH)))
-            switch hudDropdown {
-            case .thread:
-                let entries: [(String, String?)] = [("全部", nil)] + threads.map { ($0.title, $0.uuid) }
-                let pageSize = 10
-                var rows: [String] = []
-                if threadDropdownStart > 0 { rows.append("↑ 上一页") }
-                rows.append(contentsOf: entries.dropFirst(threadDropdownStart).prefix(pageSize).map { $0.0 })
-                if threadDropdownStart + pageSize < entries.count { rows.append("↓ 下一页") }
-                guard row < rows.count else { break }
-                let tapped = rows[row]
-                if tapped.hasPrefix("↑") {
-                    threadDropdownStart = max(0, threadDropdownStart - pageSize)
-                } else if tapped.hasPrefix("↓") {
-                    threadDropdownStart = min(max(0, entries.count - 1), threadDropdownStart + pageSize)
-                } else {
-                    let hasUp = threadDropdownStart > 0
-                    let idxInSlice = row - (hasUp ? 1 : 0)
-                    let realIndex = threadDropdownStart + idxInSlice
-                    if realIndex >= 0, realIndex < entries.count {
-                        selectedThreadUUID = entries[realIndex].1
-                        hudDropdown = .none
-                        onFilterChanged?(selectedThreadUUID, selectedRecordType)
-                    }
-                }
-            case .type:
-                let entries: [(String, Record.RecordType?)] = [("全部", nil), ("cue", .cue), ("move", .move)]
-                if row >= 0, row < entries.count {
-                    selectedRecordType = entries[row].1
-                    hudDropdown = .none
-                    onFilterChanged?(selectedThreadUUID, selectedRecordType)
-                }
+        // HUD 命中优先（dropdown 打开时点击外部会 close 并吞掉）
+        let hudInput = EventListHudBar.Input(
+            bounds: bounds,
+            safeInsets: .zero,
+            topFrozenBottomY: 0,
+            zoomScale: zoomScale,
+            threads: threads,
+            selectedThreadUUID: selectedThreadUUID,
+            selectedRecordType: selectedRecordType
+        )
+        let action = hudBar.hitTest(point: clickLocation, input: hudInput)
+        if action != .none {
+            switch action {
+            case .reset:
+                hudBar.state.dropdown = .none
+                setCameraFromExternal(.default, animated: false)
+                
+            case .toggleThreadDropdown:
+                hudBar.state.dropdown = (hudBar.state.dropdown == .thread) ? .none : .thread
+                
+            case .toggleTypeDropdown:
+                hudBar.state.dropdown = (hudBar.state.dropdown == .type) ? .none : .type
+                
+            case .closeDropdown:
+                hudBar.state.dropdown = .none
+                
+            case .threadPageUp:
+                hudBar.state.threadPageStart = max(0, hudBar.state.threadPageStart - 10)
+                
+            case .threadPageDown:
+                let entriesCount = 1 + threads.count
+                let maxStart = max(0, entriesCount - 1)
+                hudBar.state.threadPageStart = min(maxStart, hudBar.state.threadPageStart + 10)
+                
+            case .selectThread(let uuid):
+                selectedThreadUUID = uuid
+                hudBar.state.dropdown = .none
+                onFilterChanged?(selectedThreadUUID, selectedRecordType)
+                
+            case .selectType(let t):
+                selectedRecordType = t
+                hudBar.state.dropdown = .none
+                onFilterChanged?(selectedThreadUUID, selectedRecordType)
+                
             case .none:
                 break
             }
-            return
-        }
-        // 在其他区域点击：若下拉打开，则先关闭并吞掉点击（避免误触列表内容）
-        if hudDropdown != .none {
-            hudDropdown = .none
             return
         }
         

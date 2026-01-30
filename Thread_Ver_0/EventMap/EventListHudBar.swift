@@ -1,0 +1,406 @@
+//
+//  EventListHudBar.swift
+//  Thread_Ver_0
+//
+//  顶部栏目（HUD）自绘组件：Thread/Type 下拉 + 缩放% + 复位
+//
+
+import Foundation
+import CoreGraphics
+
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
+
+/// EventListHudBar - 顶部栏目（屏幕坐标）自绘与命中封装（方案A）
+/// - 仅负责：布局计算、绘制、命中→Action
+/// - 不直接修改外部状态（由宿主视图执行 Action 并回写）
+struct EventListHudBar {
+    struct SafeInsets {
+        var top: CGFloat
+        var left: CGFloat
+        var right: CGFloat
+        
+        static let zero = SafeInsets(top: 0, left: 0, right: 0)
+    }
+    
+    enum Dropdown: Equatable {
+        case none
+        case thread
+        case type
+    }
+    
+    enum Action: Equatable {
+        case none
+        case reset
+        case toggleThreadDropdown
+        case toggleTypeDropdown
+        case closeDropdown
+        case threadPageUp
+        case threadPageDown
+        case selectThread(String?)                 // nil = 全部
+        case selectType(Record.RecordType?)        // nil = 全部
+    }
+    
+    struct State: Equatable {
+        var dropdown: Dropdown = .none
+        /// thread 下拉分页起点（包含“全部”项）
+        var threadPageStart: Int = 0
+        
+        var isDropdownOpen: Bool { dropdown != .none }
+    }
+    
+    struct Layout: Equatable {
+        var threadRect: CGRect = .zero
+        var typeRect: CGRect = .zero
+        var percentRect: CGRect = .zero
+        var resetRect: CGRect = .zero
+        var dropdownRect: CGRect = .zero
+    }
+    
+    struct Input {
+        var bounds: CGRect
+        var safeInsets: SafeInsets
+        /// 顶部冻结区（屏幕坐标）的底边，用于方案A避让（iOS 有；macOS 可传 0）
+        var topFrozenBottomY: CGFloat
+        
+        var zoomScale: CGFloat
+        var threads: [Thread]
+        var selectedThreadUUID: String?
+        var selectedRecordType: Record.RecordType?
+    }
+    
+    var state: State = .init()
+    private(set) var layout: Layout = .init()
+    
+    var isDropdownOpen: Bool { state.isDropdownOpen }
+    
+    // MARK: - Draw
+    mutating func draw(context: CGContext, input: Input) {
+        // 方案A：避让顶部冻结区
+        let topAvoidY = max(input.safeInsets.top + 8, input.topFrozenBottomY + 8)
+        let rightX = input.bounds.width - input.safeInsets.right - 12
+        let leftX = input.safeInsets.left + 12
+        
+        let s = max(input.zoomScale, 0.0001)
+        let scalePercent = Int((s * 100).rounded())
+        
+        // ---------- Reset Button (right) ----------
+        #if os(iOS)
+        let btnFont = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        let btnTextColor = UIColor.label
+        let btnFillColorActive = UIColor.systemGray5
+        let btnStrokeColor = UIColor.systemGray3
+        #elseif os(macOS)
+        let btnFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        let btnTextColor = NSColor.labelColor
+        let btnFillColorActive = NSColor.controlBackgroundColor
+        let btnStrokeColor = NSColor.separatorColor
+        #endif
+        
+        let buttonTitle = "复位" as NSString
+        let btnAttrs: [NSAttributedString.Key: Any] = [
+            .font: btnFont,
+            .foregroundColor: btnTextColor
+        ]
+        let btnTextSize = buttonTitle.size(withAttributes: btnAttrs)
+        let btnPaddingX: CGFloat = 10
+        let btnPaddingY: CGFloat = 6
+        let btnW = btnTextSize.width + btnPaddingX * 2
+        let btnH = btnTextSize.height + btnPaddingY * 2
+        let resetRect = CGRect(x: rightX - btnW, y: topAvoidY, width: btnW, height: btnH)
+        
+        drawRoundedRect(
+            context: context,
+            rect: resetRect,
+            radius: 8,
+            fill: btnFillColorActive.cgColor,
+            stroke: btnStrokeColor.cgColor,
+            lineWidth: 1
+        )
+        let btnTextRect = CGRect(
+            x: resetRect.midX - btnTextSize.width / 2,
+            y: resetRect.midY - btnTextSize.height / 2,
+            width: btnTextSize.width,
+            height: btnTextSize.height
+        )
+        buttonTitle.draw(in: btnTextRect, withAttributes: btnAttrs)
+        
+        // ---------- Percent Text (left of reset) ----------
+        #if os(iOS)
+        let percentFont = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        let percentColor = UIColor.secondaryLabel
+        #elseif os(macOS)
+        let percentFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        let percentColor = NSColor.secondaryLabelColor
+        #endif
+        
+        let percentText = "\(scalePercent)%" as NSString
+        let percentAttrs: [NSAttributedString.Key: Any] = [
+            .font: percentFont,
+            .foregroundColor: percentColor
+        ]
+        let percentSize = percentText.size(withAttributes: percentAttrs)
+        let percentRect = CGRect(
+            x: resetRect.minX - 8 - percentSize.width,
+            y: resetRect.midY - percentSize.height / 2,
+            width: percentSize.width,
+            height: percentSize.height
+        )
+        percentText.draw(in: percentRect, withAttributes: percentAttrs)
+        
+        // ---------- Thread / Type Controls (left) ----------
+        #if os(iOS)
+        let ctlFont = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        let ctlTextColor = UIColor.label
+        let ctlFillActive = UIColor.systemGray4
+        let ctlFillIdle = UIColor.systemGray6
+        let ctlStroke = UIColor.systemGray3
+        #elseif os(macOS)
+        let ctlFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        let ctlTextColor = NSColor.labelColor
+        let ctlFillActive = NSColor.controlColor
+        let ctlFillIdle = NSColor.windowBackgroundColor
+        let ctlStroke = NSColor.separatorColor
+        #endif
+        
+        func threadTitle() -> String {
+            guard let uuid = input.selectedThreadUUID else { return "Thread: 全部" }
+            if let t = input.threads.first(where: { $0.uuid == uuid }) { return "Thread: \(t.title)" }
+            return "Thread: \(String(uuid.prefix(6)))…"
+        }
+        func typeTitle() -> String {
+            guard let t = input.selectedRecordType else { return "Type: 全部" }
+            return "Type: \(t.rawValue)"
+        }
+        
+        let controlH = resetRect.height
+        let rightGroupLeft = percentRect.minX
+        let leftMaxW = max(0, rightGroupLeft - 12 - leftX)
+        let threadW = min(220, max(140, leftMaxW * 0.62))
+        let typeW = min(140, max(90, leftMaxW - threadW - 10))
+        
+        let threadRect = CGRect(x: leftX, y: topAvoidY, width: threadW, height: controlH)
+        let typeRect = CGRect(x: threadRect.maxX + 10, y: topAvoidY, width: typeW, height: controlH)
+        
+        drawRoundedRect(
+            context: context,
+            rect: threadRect,
+            radius: 8,
+            fill: (state.dropdown == .thread ? ctlFillActive : ctlFillIdle).cgColor,
+            stroke: ctlStroke.cgColor,
+            lineWidth: 1
+        )
+        drawTextInControl(
+            context: context,
+            text: threadTitle(),
+            rect: threadRect,
+            font: ctlFont,
+            color: ctlTextColor,
+            paddingX: 10
+        )
+        
+        drawRoundedRect(
+            context: context,
+            rect: typeRect,
+            radius: 8,
+            fill: (state.dropdown == .type ? ctlFillActive : ctlFillIdle).cgColor,
+            stroke: ctlStroke.cgColor,
+            lineWidth: 1
+        )
+        drawTextInControl(
+            context: context,
+            text: typeTitle(),
+            rect: typeRect,
+            font: ctlFont,
+            color: ctlTextColor,
+            paddingX: 10
+        )
+        
+        // ---------- Dropdown ----------
+        var dropdownRect: CGRect = .zero
+        if state.dropdown != .none {
+            let rowH: CGFloat = 28
+            let pageSize = 10
+            
+            func drawDropdown(anchor: CGRect, rows: [(title: String, isNav: Bool)], width: CGFloat) {
+                let listH = CGFloat(rows.count) * rowH
+                let rect = CGRect(x: anchor.minX, y: anchor.maxY + 6, width: width, height: listH)
+                dropdownRect = rect
+                
+                #if os(iOS)
+                let bg = UIColor.systemBackground.withAlphaComponent(0.98).cgColor
+                let sep = UIColor.systemGray3.cgColor
+                let rowSep = UIColor.systemGray5.cgColor
+                #elseif os(macOS)
+                let bg = NSColor.windowBackgroundColor.withAlphaComponent(0.98).cgColor
+                let sep = NSColor.separatorColor.cgColor
+                let rowSep = NSColor.separatorColor.withAlphaComponent(0.5).cgColor
+                #endif
+                
+                drawRoundedRect(context: context, rect: rect, radius: 10, fill: bg, stroke: sep, lineWidth: 1)
+                
+                for (i, row) in rows.enumerated() {
+                    let r = CGRect(x: rect.minX, y: rect.minY + CGFloat(i) * rowH, width: rect.width, height: rowH)
+                    if i > 0 {
+                        context.setStrokeColor(rowSep)
+                        context.setLineWidth(1)
+                        context.beginPath()
+                        context.move(to: CGPoint(x: r.minX + 10, y: r.minY))
+                        context.addLine(to: CGPoint(x: r.maxX - 10, y: r.minY))
+                        context.strokePath()
+                    }
+                    
+                    #if os(iOS)
+                    let rowFont = UIFont.systemFont(ofSize: 13, weight: row.isNav ? .semibold : .regular)
+                    let rowColor = row.isNav ? UIColor.secondaryLabel : UIColor.label
+                    #elseif os(macOS)
+                    let rowFont = NSFont.systemFont(ofSize: 13, weight: row.isNav ? .semibold : .regular)
+                    let rowColor = row.isNav ? NSColor.secondaryLabelColor : NSColor.labelColor
+                    #endif
+                    
+                    drawTextRow(context: context, text: row.title, rect: r, font: rowFont, color: rowColor)
+                }
+            }
+            
+            switch state.dropdown {
+            case .thread:
+                let entries: [(String, String?)] = [("全部", nil)] + input.threads.map { ($0.title, $0.uuid) }
+                var rows: [(String, Bool)] = []
+                if state.threadPageStart > 0 { rows.append(("↑ 上一页", true)) }
+                rows.append(contentsOf: entries.dropFirst(state.threadPageStart).prefix(pageSize).map { ($0.0, false) })
+                if state.threadPageStart + pageSize < entries.count { rows.append(("↓ 下一页", true)) }
+                drawDropdown(anchor: threadRect, rows: rows.map { (title: $0.0, isNav: $0.1) }, width: threadRect.width)
+            case .type:
+                let rows: [(String, Bool)] = [("全部", false), ("cue", false), ("move", false)]
+                drawDropdown(anchor: typeRect, rows: rows.map { (title: $0.0, isNav: $0.1) }, width: typeRect.width)
+            case .none:
+                break
+            }
+        }
+        
+        layout = Layout(
+            threadRect: threadRect,
+            typeRect: typeRect,
+            percentRect: percentRect,
+            resetRect: resetRect,
+            dropdownRect: dropdownRect
+        )
+    }
+    
+    // MARK: - HitTest
+    func hitTest(point: CGPoint, input: Input) -> Action {
+        if layout.resetRect.contains(point) { return .reset }
+        if layout.threadRect.contains(point) { return .toggleThreadDropdown }
+        if layout.typeRect.contains(point) { return .toggleTypeDropdown }
+        
+        if state.dropdown != .none {
+            if layout.dropdownRect.contains(point) {
+                let rowH: CGFloat = 28
+                let localY = point.y - layout.dropdownRect.minY
+                let row = max(0, Int(floor(localY / rowH)))
+                
+                switch state.dropdown {
+                case .thread:
+                    let entries: [(String, String?)] = [("全部", nil)] + input.threads.map { ($0.title, $0.uuid) }
+                    let pageSize = 10
+                    var rows: [String] = []
+                    if state.threadPageStart > 0 { rows.append("↑ 上一页") }
+                    rows.append(contentsOf: entries.dropFirst(state.threadPageStart).prefix(pageSize).map { $0.0 })
+                    if state.threadPageStart + pageSize < entries.count { rows.append("↓ 下一页") }
+                    guard row < rows.count else { return .none }
+                    let tapped = rows[row]
+                    if tapped.hasPrefix("↑") { return .threadPageUp }
+                    if tapped.hasPrefix("↓") { return .threadPageDown }
+                    
+                    let hasUp = state.threadPageStart > 0
+                    let idxInSlice = row - (hasUp ? 1 : 0)
+                    let realIndex = state.threadPageStart + idxInSlice
+                    guard realIndex >= 0, realIndex < entries.count else { return .none }
+                    return .selectThread(entries[realIndex].1)
+                    
+                case .type:
+                    let entries: [(String, Record.RecordType?)] = [("全部", nil), ("cue", .cue), ("move", .move)]
+                    guard row >= 0, row < entries.count else { return .none }
+                    return .selectType(entries[row].1)
+                case .none:
+                    return .none
+                }
+            }
+            // dropdown 打开时：点击非 HUD/非 dropdown 区域，视为关闭并吞掉
+            return .closeDropdown
+        }
+        
+        return .none
+    }
+    
+    // MARK: - Drawing helpers
+    private func drawRoundedRect(context: CGContext, rect: CGRect, radius: CGFloat, fill: CGColor, stroke: CGColor, lineWidth: CGFloat) {
+        #if os(iOS)
+        let path = UIBezierPath(roundedRect: rect, cornerRadius: radius)
+        #elseif os(macOS)
+        let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        #endif
+        context.saveGState()
+        context.addPath(path.cgPath)
+        context.setFillColor(fill)
+        context.fillPath()
+        context.addPath(path.cgPath)
+        context.setStrokeColor(stroke)
+        context.setLineWidth(lineWidth)
+        context.strokePath()
+        context.restoreGState()
+    }
+    
+    private func drawTextInControl(
+        context: CGContext,
+        text: String,
+        rect: CGRect,
+        font: Any,
+        color: Any,
+        paddingX: CGFloat
+    ) {
+        let t = text as NSString
+        #if os(iOS)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font as! UIFont,
+            .foregroundColor: color as! UIColor
+        ]
+        let size = t.size(withAttributes: attrs)
+        let textRect = CGRect(
+            x: rect.minX + paddingX,
+            y: rect.midY - size.height / 2,
+            width: max(0, rect.width - paddingX * 2),
+            height: size.height
+        )
+        t.draw(in: textRect, withAttributes: attrs)
+        #elseif os(macOS)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font as! NSFont,
+            .foregroundColor: color as! NSColor
+        ]
+        let textRect = rect.insetBy(dx: paddingX, dy: 6)
+        t.draw(in: textRect, withAttributes: attrs)
+        #endif
+    }
+    
+    private func drawTextRow(context: CGContext, text: String, rect: CGRect, font: Any, color: Any) {
+        let t = text as NSString
+        #if os(iOS)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font as! UIFont,
+            .foregroundColor: color as! UIColor
+        ]
+        t.draw(in: rect.insetBy(dx: 12, dy: 6), withAttributes: attrs)
+        #elseif os(macOS)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font as! NSFont,
+            .foregroundColor: color as! NSColor
+        ]
+        t.draw(in: rect.insetBy(dx: 12, dy: 6), withAttributes: attrs)
+        #endif
+    }
+}
+
