@@ -34,6 +34,7 @@ struct EventListHudBar {
     
     enum Action: Equatable {
         case none
+        case refresh
         case reset
         case toggleThreadDropdown
         case toggleTypeDropdown
@@ -57,6 +58,7 @@ struct EventListHudBar {
         var threadRect: CGRect = .zero
         var typeRect: CGRect = .zero
         var percentRect: CGRect = .zero
+        var refreshRect: CGRect = .zero
         var resetRect: CGRect = .zero
         var dropdownRect: CGRect = .zero
     }
@@ -87,6 +89,9 @@ struct EventListHudBar {
         
         /// 是否启用圆角（外框/控件/下拉列表）
         var useRoundedCorners: Bool
+        
+        /// 刷新状态：用于“刷新”按钮禁用态
+        var isLoading: Bool
         
         var zoomScale: CGFloat
         var threads: [Thread]
@@ -179,16 +184,20 @@ struct EventListHudBar {
         let btnStrokeColor = NSColor.separatorColor
         #endif
         
-        let buttonTitle = "复位" as NSString
+        let resetTitle = "复位" as NSString
+        let refreshTitle = (input.isLoading ? "加载中…" : "刷新") as NSString
         let btnAttrs: [NSAttributedString.Key: Any] = [
             .font: btnFont,
             .foregroundColor: btnTextColor
         ]
-        let btnTextSize = buttonTitle.size(withAttributes: btnAttrs)
+        let resetTextSize = resetTitle.size(withAttributes: btnAttrs)
+        let refreshTextSize = refreshTitle.size(withAttributes: btnAttrs)
         let btnPaddingX: CGFloat = 10
         let btnPaddingY: CGFloat = 6
-        let btnW = btnTextSize.width + btnPaddingX * 2
-        let resetRectBase = CGRect(x: barRectBase.maxX - btnW, y: barRectBase.minY, width: btnW, height: barRectBase.height)
+        let resetW = resetTextSize.width + btnPaddingX * 2
+        let refreshW = refreshTextSize.width + btnPaddingX * 2
+        let resetRectBase = CGRect(x: barRectBase.maxX - resetW, y: barRectBase.minY, width: resetW, height: barRectBase.height)
+        let refreshRectBase = CGRect(x: resetRectBase.minX - 8 - refreshW, y: barRectBase.minY, width: refreshW, height: barRectBase.height)
 
         // ---------- Percent Text (left of reset) geometry ----------
         #if os(iOS)
@@ -206,7 +215,7 @@ struct EventListHudBar {
         ]
         let percentSize = percentText.size(withAttributes: percentAttrs)
         let percentRectBase = CGRect(
-            x: resetRectBase.minX - 8 - percentSize.width,
+            x: refreshRectBase.minX - 8 - percentSize.width,
             y: barRectBase.midY - percentSize.height / 2,
             width: percentSize.width,
             height: percentSize.height
@@ -249,6 +258,46 @@ struct EventListHudBar {
 
         // ---------- Draw controls ----------
         let ctlRadius: CGFloat = input.useRoundedCorners ? 8 : 0
+        // Refresh button (disabled when loading)
+        let refreshFill: CGColor = {
+            #if os(iOS)
+            return (input.isLoading ? UIColor.systemGray6 : UIColor.systemGray5).cgColor
+            #elseif os(macOS)
+            return (input.isLoading ? NSColor.controlBackgroundColor.withAlphaComponent(0.6) : NSColor.controlBackgroundColor).cgColor
+            #endif
+        }()
+        let refreshStroke: CGColor = btnStrokeColor.cgColor
+        let refreshTextColor: CGColor = {
+            #if os(iOS)
+            return (input.isLoading ? UIColor.secondaryLabel : UIColor.label).cgColor
+            #elseif os(macOS)
+            return (input.isLoading ? NSColor.secondaryLabelColor : NSColor.labelColor).cgColor
+            #endif
+        }()
+        drawRoundedRect(context: context, rect: refreshRectBase, radius: ctlRadius, fill: refreshFill, stroke: refreshStroke, lineWidth: 1)
+        let refreshTextRect = CGRect(
+            x: refreshRectBase.midX - refreshTextSize.width / 2,
+            y: refreshRectBase.midY - refreshTextSize.height / 2,
+            width: refreshTextSize.width,
+            height: refreshTextSize.height
+        )
+        #if os(iOS)
+        let refreshTextUIColor = UIColor(cgColor: refreshTextColor)
+        #elseif os(macOS)
+        let refreshTextNSColor = NSColor(cgColor: refreshTextColor) ?? btnTextColor
+        #endif
+        refreshTitle.draw(in: refreshTextRect, withAttributes: [
+            .font: btnFont,
+            .foregroundColor: {
+                #if os(iOS)
+                return refreshTextUIColor
+                #elseif os(macOS)
+                return refreshTextNSColor
+                #endif
+            }()
+        ])
+
+        // Reset button
         drawRoundedRect(
             context: context,
             rect: resetRectBase,
@@ -257,13 +306,13 @@ struct EventListHudBar {
             stroke: btnStrokeColor.cgColor,
             lineWidth: 1
         )
-        let btnTextRect = CGRect(
-            x: resetRectBase.midX - btnTextSize.width / 2,
-            y: resetRectBase.midY - btnTextSize.height / 2,
-            width: btnTextSize.width,
-            height: btnTextSize.height
+        let resetTextRect = CGRect(
+            x: resetRectBase.midX - resetTextSize.width / 2,
+            y: resetRectBase.midY - resetTextSize.height / 2,
+            width: resetTextSize.width,
+            height: resetTextSize.height
         )
-        buttonTitle.draw(in: btnTextRect, withAttributes: btnAttrs)
+        resetTitle.draw(in: resetTextRect, withAttributes: btnAttrs)
 
         percentText.draw(in: percentRectBase, withAttributes: percentAttrs)
         
@@ -382,6 +431,7 @@ struct EventListHudBar {
             threadRect: mapRect(threadRectBase),
             typeRect: mapRect(typeRectBase),
             percentRect: mapRect(percentRectBase),
+            refreshRect: mapRect(refreshRectBase),
             resetRect: mapRect(resetRectBase),
             dropdownRect: dropdownRect == .zero ? .zero : mapRect(dropdownRect)
         )
@@ -389,6 +439,9 @@ struct EventListHudBar {
     
     // MARK: - HitTest
     func hitTest(point: CGPoint, input: Input) -> Action {
+        if layout.refreshRect.contains(point) {
+            return input.isLoading ? .none : .refresh
+        }
         if layout.resetRect.contains(point) { return .reset }
         if layout.threadRect.contains(point) { return .toggleThreadDropdown }
         if layout.typeRect.contains(point) { return .toggleTypeDropdown }

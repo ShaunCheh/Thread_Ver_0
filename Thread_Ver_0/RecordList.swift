@@ -75,20 +75,7 @@ struct RecordList: View {
     
     var body: some View {
         VStack(spacing: 12) {
-            // 标题和刷新按钮
-            HStack {
-                // Thread/Type 筛选已迁移到 EventList 的自绘 HUD（同一行：Thread / Type / 缩放% / 复位）
-                Spacer()
-                
-                Button(action: loadRecords) {
-                    Label(isLoading ? "加载中..." : "刷新", systemImage: "arrow.clockwise")
-                        .font(.subheadline)
-                }
-                .buttonStyle(.plain)
-                .disabled(isLoading)
-            }
-            .padding(.horizontal)
-            .padding(.top)
+            // 刷新按钮已迁移到 EventList 顶部自绘栏目（同一行：Thread / Type / 缩放% / 刷新 / 复位）
             
             // 文件路径信息
             if let filePath = config.selectedFilePath {
@@ -146,7 +133,11 @@ struct RecordList: View {
                             scrollMultiplier: 1.0, // iOS: 触摸手势，1:1 响应
                             camera: eventListCameraBinding,
                             selectedThreadUUID: $selectedThreadUUID,
-                            selectedRecordType: $selectedRecordType
+                            selectedRecordType: $selectedRecordType,
+                            isLoading: isLoading,
+                            onRefreshRequested: {
+                                loadRecords()
+                            }
                         )
                         #elseif os(macOS)
                         EventList(
@@ -156,7 +147,11 @@ struct RecordList: View {
                             scrollMultiplier: 10.0, // macOS: 触摸板/滚轮，10倍放大
                             camera: eventListCameraBinding,
                             selectedThreadUUID: $selectedThreadUUID,
-                            selectedRecordType: $selectedRecordType
+                            selectedRecordType: $selectedRecordType,
+                            isLoading: isLoading,
+                            onRefreshRequested: {
+                                loadRecords()
+                            }
                         )
                         #endif
                     }

@@ -39,6 +39,10 @@ struct EventList: View {
     @Binding var selectedThreadUUID: String?
     @Binding var selectedRecordType: Record.RecordType?
     
+    /// 刷新按钮状态与回调（由外部单一真源控制）
+    let isLoading: Bool
+    let onRefreshRequested: (() -> Void)?
+    
     /// 图片预览状态
     @State private var previewImageItem: ImagePreviewItem? = nil
     /// 记录编辑状态
@@ -61,7 +65,9 @@ struct EventList: View {
         scrollMultiplier: CGFloat = 1.0,
         camera: Binding<EventListCamera> = .constant(.default),
         selectedThreadUUID: Binding<String?> = .constant(nil),
-        selectedRecordType: Binding<Record.RecordType?> = .constant(nil)
+        selectedRecordType: Binding<Record.RecordType?> = .constant(nil),
+        isLoading: Bool = false,
+        onRefreshRequested: (() -> Void)? = nil
     ) {
         self.records = records
         self.threads = threads
@@ -72,6 +78,8 @@ struct EventList: View {
         self._camera = camera
         self._selectedThreadUUID = selectedThreadUUID
         self._selectedRecordType = selectedRecordType
+        self.isLoading = isLoading
+        self.onRefreshRequested = onRefreshRequested
     }
     
     var body: some View {
@@ -86,6 +94,8 @@ struct EventList: View {
             camera: $camera,
             selectedThreadUUID: $selectedThreadUUID,
             selectedRecordType: $selectedRecordType,
+            isLoading: isLoading,
+            onRefreshRequested: onRefreshRequested,
             previewImageItem: $previewImageItem,
             editingRecord: $editingRecord
         )
@@ -124,7 +134,9 @@ struct EventList: View {
             scrollMultiplier: scrollMultiplier,
             camera: $camera,
             selectedThreadUUID: $selectedThreadUUID,
-            selectedRecordType: $selectedRecordType
+            selectedRecordType: $selectedRecordType,
+            isLoading: isLoading,
+            onRefreshRequested: onRefreshRequested
         )
             .onAppear {
                 Debugger.log("📋 EventList显示(macOS)，记录数: \(records.count)")
@@ -156,6 +168,8 @@ struct EventListViewiOS: UIViewRepresentable {
     @Binding var camera: EventListCamera
     @Binding var selectedThreadUUID: String?
     @Binding var selectedRecordType: Record.RecordType?
+    let isLoading: Bool
+    let onRefreshRequested: (() -> Void)?
     @Binding var previewImageItem: ImagePreviewItem?
     @Binding var editingRecord: Record?
 
@@ -190,6 +204,8 @@ struct EventListViewiOS: UIViewRepresentable {
         view.customHeight = height
         view.showBorder = showBorder
         view.scrollMultiplier = scrollMultiplier
+        view.isLoading = isLoading
+        view.onRefreshRequested = onRefreshRequested
         view.isMultipleTouchEnabled = true  // 必须允许多点触摸
         view.backgroundColor = .clear
         
@@ -234,6 +250,8 @@ struct EventListViewiOS: UIViewRepresentable {
         uiView.customHeight = height
         uiView.showBorder = showBorder
         uiView.scrollMultiplier = scrollMultiplier
+        uiView.isLoading = isLoading
+        uiView.onRefreshRequested = onRefreshRequested
         
         // 更新图片圆圈点击回调
         uiView.onImageCircleTap = { imageIds, clickedIndex in
@@ -1016,6 +1034,11 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// 内部点击 HUD 改变筛选时回调到 SwiftUI
     var onFilterChanged: ((String?, Record.RecordType?) -> Void)? = nil
     
+    /// 顶部栏“刷新”回调（由 SwiftUI 提供具体实现）
+    var onRefreshRequested: (() -> Void)? = nil
+    /// 刷新中：用于 HUD 按钮禁用态展示
+    var isLoading: Bool = false { didSet { setNeedsDisplay() } }
+    
     /// 方案A：计算顶部冻结区在“屏幕坐标”的底边（用于 HUD 避让）
     private func topFrozenScreenBottomY() -> CGFloat {
         let stackCount = pinnedTopRecordUUIDs.count
@@ -1054,6 +1077,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             align: .center,
             overflow: .scaleDown,
             useRoundedCorners: false,
+            isLoading: isLoading,
             zoomScale: zoomScale,
             threads: threads,
             selectedThreadUUID: selectedThreadUUID,
@@ -2119,6 +2143,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             align: .center,
             overflow: .scaleDown,
             useRoundedCorners: false,
+            isLoading: isLoading,
             zoomScale: zoomScale,
             threads: threads,
             selectedThreadUUID: selectedThreadUUID,
@@ -2133,6 +2158,14 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             case .reset:
                 hudBar.state.dropdown = .none
                 setCameraFromExternal(.default, animated: false)
+                setNeedsDisplay()
+                
+            case .refresh:
+                // 关闭 dropdown，避免刷新期间 UI 状态滞留
+                hudBar.state.dropdown = .none
+                if !isLoading {
+                    onRefreshRequested?()
+                }
                 setNeedsDisplay()
                 
             case .toggleThreadDropdown:
@@ -3315,6 +3348,8 @@ struct EventListViewMacOS: NSViewRepresentable {
     @Binding var camera: EventListCamera
     @Binding var selectedThreadUUID: String?
     @Binding var selectedRecordType: Record.RecordType?
+    let isLoading: Bool
+    let onRefreshRequested: (() -> Void)?
     
     final class Coordinator {
         var camera: Binding<EventListCamera>
@@ -3349,6 +3384,8 @@ struct EventListViewMacOS: NSViewRepresentable {
         view.customHeight = height
         view.showBorder = showBorder
         view.scrollMultiplier = scrollMultiplier
+        view.isLoading = isLoading
+        view.onRefreshRequested = onRefreshRequested
         view.onCameraChanged = { newCamera in
             guard !context.coordinator.isApplyingFromSwiftUI else { return }
             DispatchQueue.main.async {
@@ -3375,6 +3412,8 @@ struct EventListViewMacOS: NSViewRepresentable {
         nsView.customHeight = height
         nsView.showBorder = showBorder
         nsView.scrollMultiplier = scrollMultiplier
+        nsView.isLoading = isLoading
+        nsView.onRefreshRequested = onRefreshRequested
         
         if !nsView.isMagnifying && !nsView.isPanning && nsView.camera != camera {
             context.coordinator.isApplyingFromSwiftUI = true
@@ -3412,6 +3451,11 @@ class EventListDrawViewMac: NSView {
     var selectedRecordType: Record.RecordType? = nil { didSet { needsDisplay = true } }
     var onFilterChanged: ((String?, Record.RecordType?) -> Void)? = nil
     
+    /// 顶部栏“刷新”回调（由 SwiftUI 提供具体实现）
+    var onRefreshRequested: (() -> Void)? = nil
+    /// 刷新中：用于 HUD 按钮禁用态展示
+    var isLoading: Bool = false { didSet { needsDisplay = true } }
+    
     private func drawHUDScreenSpace(context: CGContext) {
         let input = EventListHudBar.Input(
             bounds: bounds,
@@ -3421,6 +3465,7 @@ class EventListDrawViewMac: NSView {
             align: .center,
             overflow: .scaleDown,
             useRoundedCorners: false,
+            isLoading: isLoading,
             zoomScale: zoomScale,
             threads: threads,
             selectedThreadUUID: selectedThreadUUID,
@@ -4149,6 +4194,7 @@ class EventListDrawViewMac: NSView {
             align: .center,
             overflow: .scaleDown,
             useRoundedCorners: false,
+            isLoading: isLoading,
             zoomScale: zoomScale,
             threads: threads,
             selectedThreadUUID: selectedThreadUUID,
@@ -4160,6 +4206,13 @@ class EventListDrawViewMac: NSView {
             case .reset:
                 hudBar.state.dropdown = .none
                 setCameraFromExternal(.default, animated: false)
+                needsDisplay = true
+                
+            case .refresh:
+                hudBar.state.dropdown = .none
+                if !isLoading {
+                    onRefreshRequested?()
+                }
                 needsDisplay = true
                 
             case .toggleThreadDropdown:
