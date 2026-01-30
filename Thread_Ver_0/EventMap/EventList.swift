@@ -1046,6 +1046,13 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// 当前按下态（仅用于绘制高亮；滑出会变为 nil）
     private var hudPressedHit: EventListHudBar.Hit? = nil
     
+    // MARK: - HUD horizontal scroll (iOS)
+    private var hudContentScrollX: CGFloat = 0
+    private var hudIsScrollingX: Bool = false
+    private var hudScrollBeginPoint: CGPoint = .zero
+    private var hudScrollBeginContentX: CGFloat = 0
+    private var lastHudScrollLogX: CGFloat = 0
+    
     /// 方案A：计算顶部冻结区在“屏幕坐标”的底边（用于 HUD 避让）
     private func topFrozenScreenBottomY() -> CGFloat {
         let stackCount = pinnedTopRecordUUIDs.count
@@ -1083,6 +1090,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             barSize: CGSize(width: 520, height: 32),
             align: .center,
             overflow: .scaleDown,
+            enableScaleDown: false,
+            contentScrollX: hudContentScrollX,
             useRoundedCorners: false,
             isLoading: isLoading,
             pressedHit: hudPressedHit,
@@ -2150,6 +2159,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             barSize: CGSize(width: 520, height: 32),
             align: .center,
             overflow: .scaleDown,
+            enableScaleDown: false,
+            contentScrollX: hudContentScrollX,
             useRoundedCorners: false,
             isLoading: isLoading,
             pressedHit: nil,
@@ -2161,13 +2172,18 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         for touch in touches {
             let p = touch.location(in: self)
             let hit = hudBar.hitTarget(point: p, input: hudInput)
-            guard hit != .none else { continue }
+            let insideBar = hudBar.layout.barRect.contains(p)
+            guard hit != .none || insideBar else { continue }
             
             // 只跟踪一个 HUD pressed touch（避免多指同时按 HUD）
             if hudPressedTouch == nil {
                 hudPressedTouch = touch
-                hudPressedBeginHit = hit
-                hudPressedHit = hit
+                // 若按在栏目空白处：beginHit 使用 .none 作为“栏内交互占用”，用于进入横向滚动
+                hudPressedBeginHit = insideBar ? hit : nil
+                hudPressedHit = (hit == .none ? nil : hit)
+                hudIsScrollingX = false
+                hudScrollBeginPoint = p
+                hudScrollBeginContentX = hudContentScrollX
                 setNeedsDisplay()
             }
             
@@ -2347,11 +2363,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             }
         }
         
-        // HUD pressed tracking：滑出取消，滑回恢复
-        if let pressedTouch = hudPressedTouch,
-           touches.contains(pressedTouch),
-           let beginHit = hudPressedBeginHit
-        {
+        // HUD pressed/scroll tracking：滑出取消，滑回恢复；横向拖动进入滚动模式
+        if let pressedTouch = hudPressedTouch, touches.contains(pressedTouch) {
             let p = pressedTouch.location(in: self)
             let hudInput = EventListHudBar.Input(
                 bounds: bounds,
@@ -2360,6 +2373,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 barSize: CGSize(width: 520, height: 32),
                 align: .center,
                 overflow: .scaleDown,
+                enableScaleDown: false,
+                contentScrollX: hudContentScrollX,
                 useRoundedCorners: false,
                 isLoading: isLoading,
                 pressedHit: nil,
@@ -2368,11 +2383,38 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 selectedThreadUUID: selectedThreadUUID,
                 selectedRecordType: selectedRecordType
             )
-            let currentHit = hudBar.hitTarget(point: p, input: hudInput)
-            let nextPressed = (currentHit == beginHit) ? beginHit : nil
-            if nextPressed != hudPressedHit {
-                hudPressedHit = nextPressed
+            // 横向滚动优先：进入滚动模式后取消按钮 pressed，不触发点击
+            let dx = p.x - hudScrollBeginPoint.x
+            let dy = p.y - hudScrollBeginPoint.y
+            if !hudIsScrollingX && abs(dx) > 6 && abs(dx) > abs(dy) && hudBar.layout.maxScrollX > 0 {
+                hudIsScrollingX = true
+                hudPressedHit = nil
                 setNeedsDisplay()
+            }
+            if hudIsScrollingX {
+                let maxX = hudBar.layout.maxScrollX
+                let nextX = max(0, min(hudScrollBeginContentX - dx, maxX))
+                if abs(nextX - hudContentScrollX) > 0.2 {
+                    hudContentScrollX = nextX
+                    // 诊断：只在变化明显时打印（避免刷屏）
+                    if abs(hudContentScrollX - lastHudScrollLogX) > 12 {
+                        lastHudScrollLogX = hudContentScrollX
+                        Debugger.log(
+                            "🧭 HudScroll(iOS) | dx=\(String(format: "%.1f", dx)) dy=\(String(format: "%.1f", dy)) | beginX=\(String(format: "%.1f", hudScrollBeginContentX)) -> scrollX=\(String(format: "%.1f", hudContentScrollX)) / max=\(String(format: "%.1f", maxX))"
+                        )
+                    }
+                    setNeedsDisplay()
+                }
+            } else {
+                // 仅当按下的是具体控件（非空白）才做 pressed 恢复/取消
+                if let beginHit = hudPressedBeginHit, beginHit != .none {
+                    let currentHit = hudBar.hitTarget(point: p, input: hudInput)
+                    let nextPressed = (currentHit == beginHit) ? beginHit : nil
+                    if nextPressed != hudPressedHit {
+                        hudPressedHit = nextPressed
+                        setNeedsDisplay()
+                    }
+                }
             }
         }
     }
@@ -2451,6 +2493,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 barSize: CGSize(width: 520, height: 32),
                 align: .center,
                 overflow: .scaleDown,
+                enableScaleDown: false,
+                contentScrollX: hudContentScrollX,
                 useRoundedCorners: false,
                 isLoading: isLoading,
                 pressedHit: nil,
@@ -2459,46 +2503,49 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 selectedThreadUUID: selectedThreadUUID,
                 selectedRecordType: selectedRecordType
             )
-            let endHit = hudBar.hitTarget(point: p, input: hudInput)
-            if let beginHit = hudPressedBeginHit, endHit == beginHit {
-                let action = hudBar.action(for: beginHit, input: hudInput)
-                if action != .none {
-                    switch action {
-                    case .reset:
-                        hudBar.state.dropdown = .none
-                        setCameraFromExternal(.default, animated: false)
-                    case .refresh:
-                        hudBar.state.dropdown = .none
-                        if !isLoading { onRefreshRequested?() }
-                    case .toggleThreadDropdown:
-                        hudBar.state.dropdown = (hudBar.state.dropdown == .thread) ? .none : .thread
-                    case .toggleTypeDropdown:
-                        hudBar.state.dropdown = (hudBar.state.dropdown == .type) ? .none : .type
-                    case .closeDropdown:
-                        hudBar.state.dropdown = .none
-                    case .threadPageUp:
-                        hudBar.state.threadPageStart = max(0, hudBar.state.threadPageStart - 10)
-                    case .threadPageDown:
-                        let entriesCount = 1 + threads.count
-                        let maxStart = max(0, entriesCount - 1)
-                        hudBar.state.threadPageStart = min(maxStart, hudBar.state.threadPageStart + 10)
-                    case .selectThread(let uuid):
-                        selectedThreadUUID = uuid
-                        hudBar.state.dropdown = .none
-                        onFilterChanged?(selectedThreadUUID, selectedRecordType)
-                    case .selectType(let t):
-                        selectedRecordType = t
-                        hudBar.state.dropdown = .none
-                        onFilterChanged?(selectedThreadUUID, selectedRecordType)
-                    case .none:
-                        break
+            if !hudIsScrollingX {
+                let endHit = hudBar.hitTarget(point: p, input: hudInput)
+                if let beginHit = hudPressedBeginHit, endHit == beginHit {
+                    let action = hudBar.action(for: beginHit, input: hudInput)
+                    if action != .none {
+                        switch action {
+                        case .reset:
+                            hudBar.state.dropdown = .none
+                            setCameraFromExternal(.default, animated: false)
+                        case .refresh:
+                            hudBar.state.dropdown = .none
+                            if !isLoading { onRefreshRequested?() }
+                        case .toggleThreadDropdown:
+                            hudBar.state.dropdown = (hudBar.state.dropdown == .thread) ? .none : .thread
+                        case .toggleTypeDropdown:
+                            hudBar.state.dropdown = (hudBar.state.dropdown == .type) ? .none : .type
+                        case .closeDropdown:
+                            hudBar.state.dropdown = .none
+                        case .threadPageUp:
+                            hudBar.state.threadPageStart = max(0, hudBar.state.threadPageStart - 10)
+                        case .threadPageDown:
+                            let entriesCount = 1 + threads.count
+                            let maxStart = max(0, entriesCount - 1)
+                            hudBar.state.threadPageStart = min(maxStart, hudBar.state.threadPageStart + 10)
+                        case .selectThread(let uuid):
+                            selectedThreadUUID = uuid
+                            hudBar.state.dropdown = .none
+                            onFilterChanged?(selectedThreadUUID, selectedRecordType)
+                        case .selectType(let t):
+                            selectedRecordType = t
+                            hudBar.state.dropdown = .none
+                            onFilterChanged?(selectedThreadUUID, selectedRecordType)
+                        case .none:
+                            break
+                        }
+                        setNeedsDisplay()
                     }
-                    setNeedsDisplay()
                 }
             }
             hudPressedTouch = nil
             hudPressedBeginHit = nil
             hudPressedHit = nil
+            hudIsScrollingX = false
             setNeedsDisplay()
         }
         
@@ -2548,6 +2595,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             hudPressedTouch = nil
             hudPressedBeginHit = nil
             hudPressedHit = nil
+            hudIsScrollingX = false
             setNeedsDisplay()
         }
         
@@ -3523,6 +3571,13 @@ class EventListDrawViewMac: NSView {
     private var hudPressedBeginHit: EventListHudBar.Hit? = nil
     private var hudPressedHit: EventListHudBar.Hit? = nil
     
+    // MARK: - HUD horizontal scroll (macOS)
+    private var hudContentScrollX: CGFloat = 0
+    private var hudIsScrollingX: Bool = false
+    private var hudScrollBeginPoint: CGPoint = .zero
+    private var hudScrollBeginContentX: CGFloat = 0
+    private var lastHudScrollLogX: CGFloat = 0
+    
     private func drawHUDScreenSpace(context: CGContext) {
         let input = EventListHudBar.Input(
             bounds: bounds,
@@ -3531,6 +3586,8 @@ class EventListDrawViewMac: NSView {
             barSize: CGSize(width: 520, height: 32),
             align: .center,
             overflow: .scaleDown,
+            enableScaleDown: false,
+            contentScrollX: hudContentScrollX,
             useRoundedCorners: false,
             isLoading: isLoading,
             pressedHit: hudPressedHit,
@@ -4261,6 +4318,8 @@ class EventListDrawViewMac: NSView {
             barSize: CGSize(width: 520, height: 32),
             align: .center,
             overflow: .scaleDown,
+            enableScaleDown: false,
+            contentScrollX: hudContentScrollX,
             useRoundedCorners: false,
             isLoading: isLoading,
             pressedHit: nil,
@@ -4270,9 +4329,14 @@ class EventListDrawViewMac: NSView {
             selectedRecordType: selectedRecordType
         )
         let hit = hudBar.hitTarget(point: clickLocation, input: hudInput)
-        if hit != .none {
-            hudPressedBeginHit = hit
-            hudPressedHit = hit
+        let insideBar = hudBar.layout.barRect.contains(clickLocation)
+        if hit != .none || insideBar {
+            // 若按在栏目空白处：beginHit 使用 .none 作为“栏内交互占用”，用于进入横向滚动
+            hudPressedBeginHit = insideBar ? hit : nil
+            hudPressedHit = (hit == .none ? nil : hit)
+            hudIsScrollingX = false
+            hudScrollBeginPoint = clickLocation
+            hudScrollBeginContentX = hudContentScrollX
             needsDisplay = true
             return
         }
@@ -4304,7 +4368,7 @@ class EventListDrawViewMac: NSView {
     
     override func mouseUp(with event: NSEvent) {
         // HUD：抬手触发（仅当抬手仍在同一 Hit 内）
-        if let beginHit = hudPressedBeginHit {
+        if hudPressedBeginHit != nil || hudBar.layout.barRect.contains(convert(event.locationInWindow, from: nil)) {
             let loc = convert(event.locationInWindow, from: nil)
             let hudInput = EventListHudBar.Input(
                 bounds: bounds,
@@ -4313,6 +4377,8 @@ class EventListDrawViewMac: NSView {
                 barSize: CGSize(width: 520, height: 32),
                 align: .center,
                 overflow: .scaleDown,
+                enableScaleDown: false,
+                contentScrollX: hudContentScrollX,
                 useRoundedCorners: false,
                 isLoading: isLoading,
                 pressedHit: nil,
@@ -4321,44 +4387,47 @@ class EventListDrawViewMac: NSView {
                 selectedThreadUUID: selectedThreadUUID,
                 selectedRecordType: selectedRecordType
             )
-            let endHit = hudBar.hitTarget(point: loc, input: hudInput)
-            if endHit == beginHit {
-                let action = hudBar.action(for: beginHit, input: hudInput)
-                if action != .none {
-                    switch action {
-                    case .reset:
-                        hudBar.state.dropdown = .none
-                        setCameraFromExternal(.default, animated: false)
-                    case .refresh:
-                        hudBar.state.dropdown = .none
-                        if !isLoading { onRefreshRequested?() }
-                    case .toggleThreadDropdown:
-                        hudBar.state.dropdown = (hudBar.state.dropdown == .thread) ? .none : .thread
-                    case .toggleTypeDropdown:
-                        hudBar.state.dropdown = (hudBar.state.dropdown == .type) ? .none : .type
-                    case .closeDropdown:
-                        hudBar.state.dropdown = .none
-                    case .threadPageUp:
-                        hudBar.state.threadPageStart = max(0, hudBar.state.threadPageStart - 10)
-                    case .threadPageDown:
-                        let entriesCount = 1 + threads.count
-                        let maxStart = max(0, entriesCount - 1)
-                        hudBar.state.threadPageStart = min(maxStart, hudBar.state.threadPageStart + 10)
-                    case .selectThread(let uuid):
-                        selectedThreadUUID = uuid
-                        hudBar.state.dropdown = .none
-                        onFilterChanged?(selectedThreadUUID, selectedRecordType)
-                    case .selectType(let t):
-                        selectedRecordType = t
-                        hudBar.state.dropdown = .none
-                        onFilterChanged?(selectedThreadUUID, selectedRecordType)
-                    case .none:
-                        break
+            if !hudIsScrollingX {
+                let endHit = hudBar.hitTarget(point: loc, input: hudInput)
+                if let beginHit = hudPressedBeginHit, endHit == beginHit {
+                    let action = hudBar.action(for: beginHit, input: hudInput)
+                    if action != .none {
+                        switch action {
+                        case .reset:
+                            hudBar.state.dropdown = .none
+                            setCameraFromExternal(.default, animated: false)
+                        case .refresh:
+                            hudBar.state.dropdown = .none
+                            if !isLoading { onRefreshRequested?() }
+                        case .toggleThreadDropdown:
+                            hudBar.state.dropdown = (hudBar.state.dropdown == .thread) ? .none : .thread
+                        case .toggleTypeDropdown:
+                            hudBar.state.dropdown = (hudBar.state.dropdown == .type) ? .none : .type
+                        case .closeDropdown:
+                            hudBar.state.dropdown = .none
+                        case .threadPageUp:
+                            hudBar.state.threadPageStart = max(0, hudBar.state.threadPageStart - 10)
+                        case .threadPageDown:
+                            let entriesCount = 1 + threads.count
+                            let maxStart = max(0, entriesCount - 1)
+                            hudBar.state.threadPageStart = min(maxStart, hudBar.state.threadPageStart + 10)
+                        case .selectThread(let uuid):
+                            selectedThreadUUID = uuid
+                            hudBar.state.dropdown = .none
+                            onFilterChanged?(selectedThreadUUID, selectedRecordType)
+                        case .selectType(let t):
+                            selectedRecordType = t
+                            hudBar.state.dropdown = .none
+                            onFilterChanged?(selectedThreadUUID, selectedRecordType)
+                        case .none:
+                            break
+                        }
                     }
                 }
             }
             hudPressedBeginHit = nil
             hudPressedHit = nil
+            hudIsScrollingX = false
             needsDisplay = true
             super.mouseUp(with: event)
             return
@@ -4375,7 +4444,7 @@ class EventListDrawViewMac: NSView {
     // 处理鼠标拖动（可选，支持拖动滚动）
     override func mouseDragged(with event: NSEvent) {
         // HUD pressed tracking：滑出取消，滑回恢复
-        if let beginHit = hudPressedBeginHit {
+        if hudPressedBeginHit != nil || hudBar.layout.barRect.contains(convert(event.locationInWindow, from: nil)) {
             let loc = convert(event.locationInWindow, from: nil)
             let hudInput = EventListHudBar.Input(
                 bounds: bounds,
@@ -4384,6 +4453,8 @@ class EventListDrawViewMac: NSView {
                 barSize: CGSize(width: 520, height: 32),
                 align: .center,
                 overflow: .scaleDown,
+                enableScaleDown: false,
+                contentScrollX: hudContentScrollX,
                 useRoundedCorners: false,
                 isLoading: isLoading,
                 pressedHit: nil,
@@ -4392,11 +4463,35 @@ class EventListDrawViewMac: NSView {
                 selectedThreadUUID: selectedThreadUUID,
                 selectedRecordType: selectedRecordType
             )
-            let cur = hudBar.hitTarget(point: loc, input: hudInput)
-            let next = (cur == beginHit) ? beginHit : nil
-            if next != hudPressedHit {
-                hudPressedHit = next
+            let dx = loc.x - hudScrollBeginPoint.x
+            let dy = loc.y - hudScrollBeginPoint.y
+            if !hudIsScrollingX && abs(dx) > 6 && abs(dx) > abs(dy) && hudBar.layout.maxScrollX > 0 {
+                hudIsScrollingX = true
+                hudPressedHit = nil
                 needsDisplay = true
+            }
+            if hudIsScrollingX {
+                let maxX = hudBar.layout.maxScrollX
+                let nextX = max(0, min(hudScrollBeginContentX - dx, maxX))
+                if abs(nextX - hudContentScrollX) > 0.2 {
+                    hudContentScrollX = nextX
+                    if abs(hudContentScrollX - lastHudScrollLogX) > 12 {
+                        lastHudScrollLogX = hudContentScrollX
+                        Debugger.log(
+                            "🧭 HudScroll(macOS) | dx=\(String(format: "%.1f", dx)) dy=\(String(format: "%.1f", dy)) | beginX=\(String(format: "%.1f", hudScrollBeginContentX)) -> scrollX=\(String(format: "%.1f", hudContentScrollX)) / max=\(String(format: "%.1f", maxX))"
+                        )
+                    }
+                    needsDisplay = true
+                }
+                return
+            }
+            if let beginHit = hudPressedBeginHit, beginHit != .none {
+                let cur = hudBar.hitTarget(point: loc, input: hudInput)
+                let next = (cur == beginHit) ? beginHit : nil
+                if next != hudPressedHit {
+                    hudPressedHit = next
+                    needsDisplay = true
+                }
             }
             return
         }

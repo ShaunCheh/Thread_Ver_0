@@ -77,6 +77,7 @@ struct EventListHudBar {
         var refreshRect: CGRect = .zero
         var resetRect: CGRect = .zero
         var dropdownRect: CGRect = .zero
+        var maxScrollX: CGFloat = 0
     }
     
     struct Input {
@@ -103,6 +104,12 @@ struct EventListHudBar {
         /// 屏幕太窄时的处理策略
         var overflow: OverflowPolicy
         
+        /// 是否允许 scaleDown（保留 overflow/.scaleDown 代码；当 false 时强制 contentScale=1，超出改为横向滚动）
+        var enableScaleDown: Bool
+        
+        /// 内容横向滚动偏移（屏幕坐标 px，向右滑动内容时 contentScrollX 减小）
+        var contentScrollX: CGFloat
+        
         /// 是否启用圆角（外框/控件/下拉列表）
         var useRoundedCorners: Bool
         
@@ -120,6 +127,9 @@ struct EventListHudBar {
     
     var state: State = .init()
     private(set) var layout: Layout = .init()
+    
+    // 诊断：避免刷屏，仅当关键指标变化时输出一次
+    private var lastScrollMetricsLog: (barW: Int, contentW: Int, maxScrollX: Int, scaleDown: Bool)? = nil
     
     var isDropdownOpen: Bool { state.isDropdownOpen }
     
@@ -172,7 +182,7 @@ struct EventListHudBar {
         let barRectScreen = CGRect(x: barX, y: barY, width: barW, height: barH)
         
         // 窄屏策略：只对“内容” scaleDown；外框始终全宽
-        let contentScale: CGFloat = {
+        let contentScaleRaw: CGFloat = {
             switch input.overflow {
             case .scaleDown:
                 return min(1, barW / contentBaseW)
@@ -182,8 +192,27 @@ struct EventListHudBar {
                 return 1
             }
         }()
+        let contentScale: CGFloat = input.enableScaleDown ? contentScaleRaw : 1
         let contentWScreen = contentBaseW * contentScale
         let contentHScreen = contentBaseH * contentScale
+        
+        // 横向滚动：当内容比外框更宽时，允许滚动（类似 overflow-x: auto）
+        let maxScrollX = max(0, contentWScreen - barW)
+        let scrollX = max(0, min(input.contentScrollX, maxScrollX))
+        
+        // 诊断：证明“只能滚一小段”的根因（通常是 maxScrollX 很小）
+        do {
+            let barWi = Int(barW.rounded())
+            let contentWi = Int(contentWScreen.rounded())
+            let maxSi = Int(maxScrollX.rounded())
+            let key = (barW: barWi, contentW: contentWi, maxScrollX: maxSi, scaleDown: input.enableScaleDown)
+            if lastScrollMetricsLog == nil || lastScrollMetricsLog! != key {
+                lastScrollMetricsLog = key
+                Debugger.log(
+                    "🧭 HudBarScrollMetrics | barW=\(barWi) contentW=\(contentWi) maxScrollX=\(maxSi) | enableScaleDown=\(input.enableScaleDown) overflow=\(input.overflow) scrollX(in)=\(Int(input.contentScrollX.rounded()))"
+                )
+            }
+        }
         
         let contentOriginX: CGFloat = {
             switch input.align {
@@ -208,12 +237,7 @@ struct EventListHudBar {
         #endif
         let barRadius: CGFloat = input.useRoundedCorners ? 12 : 0
         drawRoundedRect(context: context, rect: barRectScreen, radius: barRadius, fill: barFill, stroke: barStroke, lineWidth: 1)
-        
-        // 进入内容局部坐标绘制（base 520×32），内容可 scaleDown
-        context.saveGState()
-        context.translateBy(x: barX + contentOriginX, y: barY + contentOriginY)
-        context.scaleBy(x: contentScale, y: contentScale)
-        
+
         let barRectBase = CGRect(x: 0, y: 0, width: contentBaseW, height: contentBaseH)
         
         // ---------- Geometry (compute first; draw later) ----------
@@ -301,7 +325,14 @@ struct EventListHudBar {
         let threadRectBase = CGRect(x: innerLeft, y: barRectBase.minY, width: threadW, height: controlH)
         let typeRectBase = CGRect(x: threadRectBase.maxX + 10, y: barRectBase.minY, width: typeW, height: controlH)
 
-        // ---------- Draw controls ----------
+        // ---------- Draw controls (clipped to bar rect) ----------
+        context.saveGState()
+        context.clip(to: barRectScreen)
+        
+        // 进入内容局部坐标绘制（base 520×32），内容可 scaleDown；当 enableScaleDown=false 时 contentScale=1，改为横向滚动
+        context.translateBy(x: barX + contentOriginX - scrollX, y: barY + contentOriginY)
+        context.scaleBy(x: contentScale, y: contentScale)
+        
         let ctlRadius: CGFloat = input.useRoundedCorners ? 8 : 0
         
         let isRefreshPressed = (input.pressedHit == .refresh)
@@ -402,8 +433,11 @@ struct EventListHudBar {
             color: ctlTextColor,
             paddingX: 10
         )
+
+        // 退出内容局部绘制（controls）
+        context.restoreGState()
         
-        // ---------- Dropdown ----------
+        // ---------- Dropdown (not clipped by bar rect; still follows content scrollX) ----------
         var dropdownRect: CGRect = .zero
         if state.dropdown != .none {
             let rowH: CGFloat = 28
@@ -480,6 +514,11 @@ struct EventListHudBar {
                 }
             }
             
+            // dropdown 使用与 controls 相同的内容坐标（跟随 scrollX），但不做 barRectScreen 裁剪，避免下拉被截断
+            context.saveGState()
+            context.translateBy(x: barX + contentOriginX - scrollX, y: barY + contentOriginY)
+            context.scaleBy(x: contentScale, y: contentScale)
+            
             switch state.dropdown {
             case .thread:
                 let entries: [(String, String?)] = [("全部", nil)] + input.threads.map { ($0.title, $0.uuid) }
@@ -494,15 +533,14 @@ struct EventListHudBar {
             case .none:
                 break
             }
+            
+            context.restoreGState()
         }
-
-        // 退出栏目局部绘制
-        context.restoreGState()
         
         // base -> screen rect 映射（用于命中）
         func mapRect(_ r: CGRect) -> CGRect {
             CGRect(
-                x: barX + contentOriginX + r.minX * contentScale,
+                x: barX + contentOriginX - scrollX + r.minX * contentScale,
                 y: barY + contentOriginY + r.minY * contentScale,
                 width: r.width * contentScale,
                 height: r.height * contentScale
@@ -516,7 +554,8 @@ struct EventListHudBar {
             percentRect: mapRect(percentRectBase),
             refreshRect: mapRect(refreshRectBase),
             resetRect: mapRect(resetRectBase),
-            dropdownRect: dropdownRect == .zero ? .zero : mapRect(dropdownRect)
+            dropdownRect: dropdownRect == .zero ? .zero : mapRect(dropdownRect),
+            maxScrollX: maxScrollX
         )
     }
     
