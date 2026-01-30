@@ -77,28 +77,7 @@ struct RecordList: View {
         VStack(spacing: 12) {
             // 标题和刷新按钮
             HStack {
-                Picker("Thread", selection: $selectedThreadUUID) {
-                    Text("全部").tag(String?.none)
-                    ForEach(threads) { thread in
-                        Text(thread.title).tag(String?.some(thread.uuid))
-                    }
-                }
-                #if os(iOS)
-                .pickerStyle(.menu)
-                #else
-                .pickerStyle(.menu)
-                #endif
-                .font(.title)
-                .fontWeight(.bold)
-                
-                Picker("类型", selection: $selectedRecordType) {
-                    Text("全部").tag(Record.RecordType?.none)
-                    Text("cue").tag(Record.RecordType?.some(.cue))
-                    Text("move").tag(Record.RecordType?.some(.move))
-                }
-                .pickerStyle(.menu)
-                .font(.subheadline)
-                
+                // Thread/Type 筛选已迁移到 EventList 的自绘 HUD（同一行：Thread / Type / 缩放% / 复位）
                 Spacer()
                 
                 Button(action: loadRecords) {
@@ -165,7 +144,9 @@ struct RecordList: View {
                             threads: threads,
                             height: availableHeight,
                             scrollMultiplier: 1.0, // iOS: 触摸手势，1:1 响应
-                            camera: eventListCameraBinding
+                            camera: eventListCameraBinding,
+                            selectedThreadUUID: $selectedThreadUUID,
+                            selectedRecordType: $selectedRecordType
                         )
                         #elseif os(macOS)
                         EventList(
@@ -173,7 +154,9 @@ struct RecordList: View {
                             threads: threads,
                             height: availableHeight,
                             scrollMultiplier: 10.0, // macOS: 触摸板/滚轮，10倍放大
-                            camera: eventListCameraBinding
+                            camera: eventListCameraBinding,
+                            selectedThreadUUID: $selectedThreadUUID,
+                            selectedRecordType: $selectedRecordType
                         )
                         #endif
                     }
