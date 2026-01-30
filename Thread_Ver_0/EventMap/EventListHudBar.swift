@@ -45,6 +45,22 @@ struct EventListHudBar {
         case selectType(Record.RecordType?)        // nil = 全部
     }
     
+    /// HUD 的“命中目标”，用于按下态与抬手触发语义（按下不立即执行 Action）
+    enum Hit: Equatable {
+        case none
+        case refresh
+        case reset
+        case threadToggle
+        case typeToggle
+        
+        // Dropdown related
+        case closeDropdownOutside
+        case threadPageUp
+        case threadPageDown
+        case threadSelect(String?)                 // nil = 全部
+        case typeSelect(Record.RecordType?)        // nil = 全部
+    }
+    
     struct State: Equatable {
         var dropdown: Dropdown = .none
         /// thread 下拉分页起点（包含“全部”项）
@@ -93,6 +109,9 @@ struct EventListHudBar {
         /// 刷新状态：用于“刷新”按钮禁用态
         var isLoading: Bool
         
+        /// 当前 pressed 的命中目标（用于绘制按下态）
+        var pressedHit: Hit?
+        
         var zoomScale: CGFloat
         var threads: [Thread]
         var selectedThreadUUID: String?
@@ -103,6 +122,32 @@ struct EventListHudBar {
     private(set) var layout: Layout = .init()
     
     var isDropdownOpen: Bool { state.isDropdownOpen }
+    
+    // MARK: - Hit / Action Mapping
+    func action(for hit: Hit, input: Input) -> Action {
+        switch hit {
+        case .none:
+            return .none
+        case .refresh:
+            return input.isLoading ? .none : .refresh
+        case .reset:
+            return .reset
+        case .threadToggle:
+            return .toggleThreadDropdown
+        case .typeToggle:
+            return .toggleTypeDropdown
+        case .closeDropdownOutside:
+            return .closeDropdown
+        case .threadPageUp:
+            return .threadPageUp
+        case .threadPageDown:
+            return .threadPageDown
+        case .threadSelect(let uuid):
+            return .selectThread(uuid)
+        case .typeSelect(let t):
+            return .selectType(t)
+        }
+    }
     
     // MARK: - Draw
     mutating func draw(context: CGContext, input: Input) {
@@ -258,12 +303,20 @@ struct EventListHudBar {
 
         // ---------- Draw controls ----------
         let ctlRadius: CGFloat = input.useRoundedCorners ? 8 : 0
+        
+        let isRefreshPressed = (input.pressedHit == .refresh)
+        let isResetPressed = (input.pressedHit == .reset)
+        let isThreadPressed = (input.pressedHit == .threadToggle)
+        let isTypePressed = (input.pressedHit == .typeToggle)
+        
         // Refresh button (disabled when loading)
         let refreshFill: CGColor = {
             #if os(iOS)
-            return (input.isLoading ? UIColor.systemGray6 : UIColor.systemGray5).cgColor
+            if input.isLoading { return UIColor.systemGray6.cgColor }
+            return (isRefreshPressed ? UIColor.systemGray4 : UIColor.systemGray5).cgColor
             #elseif os(macOS)
-            return (input.isLoading ? NSColor.controlBackgroundColor.withAlphaComponent(0.6) : NSColor.controlBackgroundColor).cgColor
+            if input.isLoading { return NSColor.controlBackgroundColor.withAlphaComponent(0.6).cgColor }
+            return (isRefreshPressed ? NSColor.controlColor : NSColor.controlBackgroundColor).cgColor
             #endif
         }()
         let refreshStroke: CGColor = btnStrokeColor.cgColor
@@ -302,7 +355,7 @@ struct EventListHudBar {
             context: context,
             rect: resetRectBase,
             radius: ctlRadius,
-            fill: btnFillColorActive.cgColor,
+            fill: (isResetPressed ? btnStrokeColor.cgColor : btnFillColorActive.cgColor),
             stroke: btnStrokeColor.cgColor,
             lineWidth: 1
         )
@@ -320,7 +373,7 @@ struct EventListHudBar {
             context: context,
             rect: threadRectBase,
             radius: ctlRadius,
-            fill: (state.dropdown == .thread ? ctlFillActive : ctlFillIdle).cgColor,
+            fill: (isThreadPressed ? ctlFillActive : (state.dropdown == .thread ? ctlFillActive : ctlFillIdle)).cgColor,
             stroke: ctlStroke.cgColor,
             lineWidth: 1
         )
@@ -337,7 +390,7 @@ struct EventListHudBar {
             context: context,
             rect: typeRectBase,
             radius: ctlRadius,
-            fill: (state.dropdown == .type ? ctlFillActive : ctlFillIdle).cgColor,
+            fill: (isTypePressed ? ctlFillActive : (state.dropdown == .type ? ctlFillActive : ctlFillIdle)).cgColor,
             stroke: ctlStroke.cgColor,
             lineWidth: 1
         )
@@ -376,6 +429,36 @@ struct EventListHudBar {
                 
                 for (i, row) in rows.enumerated() {
                     let r = CGRect(x: rect.minX, y: rect.minY + CGFloat(i) * rowH, width: rect.width, height: rowH)
+                    
+                    // pressed highlight for row
+                    let isPressedRow: Bool = {
+                        switch state.dropdown {
+                        case .thread:
+                            let entries: [(String, String?)] = [("全部", nil)] + input.threads.map { ($0.title, $0.uuid) }
+                            let pageSize = 10
+                            var rowKinds: [Hit] = []
+                            if state.threadPageStart > 0 { rowKinds.append(.threadPageUp) }
+                            rowKinds.append(contentsOf: entries.dropFirst(state.threadPageStart).prefix(pageSize).map { .threadSelect($0.1) })
+                            if state.threadPageStart + pageSize < entries.count { rowKinds.append(.threadPageDown) }
+                            guard i >= 0, i < rowKinds.count else { return false }
+                            return input.pressedHit == rowKinds[i]
+                        case .type:
+                            let entries: [(String, Record.RecordType?)] = [("全部", nil), ("cue", .cue), ("move", .move)]
+                            guard i >= 0, i < entries.count else { return false }
+                            return input.pressedHit == .typeSelect(entries[i].1)
+                        case .none:
+                            return false
+                        }
+                    }()
+                    if isPressedRow {
+                        #if os(iOS)
+                        context.setFillColor(UIColor.systemGray5.cgColor)
+                        #elseif os(macOS)
+                        context.setFillColor(NSColor.controlColor.withAlphaComponent(0.6).cgColor)
+                        #endif
+                        context.fill(r)
+                    }
+                    
                     if i > 0 {
                         context.setStrokeColor(rowSep)
                         context.setLineWidth(1)
@@ -439,12 +522,14 @@ struct EventListHudBar {
     
     // MARK: - HitTest
     func hitTest(point: CGPoint, input: Input) -> Action {
-        if layout.refreshRect.contains(point) {
-            return input.isLoading ? .none : .refresh
-        }
+        action(for: hitTarget(point: point, input: input), input: input)
+    }
+
+    func hitTarget(point: CGPoint, input: Input) -> Hit {
+        if layout.refreshRect.contains(point) { return input.isLoading ? .none : .refresh }
         if layout.resetRect.contains(point) { return .reset }
-        if layout.threadRect.contains(point) { return .toggleThreadDropdown }
-        if layout.typeRect.contains(point) { return .toggleTypeDropdown }
+        if layout.threadRect.contains(point) { return .threadToggle }
+        if layout.typeRect.contains(point) { return .typeToggle }
         
         if state.dropdown != .none {
             if layout.dropdownRect.contains(point) {
@@ -456,31 +541,22 @@ struct EventListHudBar {
                 case .thread:
                     let entries: [(String, String?)] = [("全部", nil)] + input.threads.map { ($0.title, $0.uuid) }
                     let pageSize = 10
-                    var rows: [String] = []
-                    if state.threadPageStart > 0 { rows.append("↑ 上一页") }
-                    rows.append(contentsOf: entries.dropFirst(state.threadPageStart).prefix(pageSize).map { $0.0 })
-                    if state.threadPageStart + pageSize < entries.count { rows.append("↓ 下一页") }
-                    guard row < rows.count else { return .none }
-                    let tapped = rows[row]
-                    if tapped.hasPrefix("↑") { return .threadPageUp }
-                    if tapped.hasPrefix("↓") { return .threadPageDown }
-                    
-                    let hasUp = state.threadPageStart > 0
-                    let idxInSlice = row - (hasUp ? 1 : 0)
-                    let realIndex = state.threadPageStart + idxInSlice
-                    guard realIndex >= 0, realIndex < entries.count else { return .none }
-                    return .selectThread(entries[realIndex].1)
-                    
+                    var rowKinds: [Hit] = []
+                    if state.threadPageStart > 0 { rowKinds.append(.threadPageUp) }
+                    rowKinds.append(contentsOf: entries.dropFirst(state.threadPageStart).prefix(pageSize).map { .threadSelect($0.1) })
+                    if state.threadPageStart + pageSize < entries.count { rowKinds.append(.threadPageDown) }
+                    guard row >= 0, row < rowKinds.count else { return .none }
+                    return rowKinds[row]
                 case .type:
                     let entries: [(String, Record.RecordType?)] = [("全部", nil), ("cue", .cue), ("move", .move)]
                     guard row >= 0, row < entries.count else { return .none }
-                    return .selectType(entries[row].1)
+                    return .typeSelect(entries[row].1)
                 case .none:
                     return .none
                 }
             }
-            // dropdown 打开时：点击非 HUD/非 dropdown 区域，视为关闭并吞掉
-            return .closeDropdown
+            // dropdown 打开时：点击非 HUD/非 dropdown 区域，视为关闭（抬手触发语义）
+            return .closeDropdownOutside
         }
         
         return .none
