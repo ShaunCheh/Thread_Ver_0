@@ -982,6 +982,20 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         let bottomWorld = edgePadding + CGFloat(count - 1) * strideWorld + EventEntity.itemHeight
         return bottomWorld * zoomScale
     }
+
+    /// 顶部栏目固定后：顶部悬停/顶部堆叠的“世界坐标”起点（等于顶部栏目底部 + 额外间距）
+    /// - 参数 offset: 当前 contentOffset（世界坐标视口原点 y）
+    /// - 注意：这里的 scaleFactor 必须与栏目方案1（520×32 + scaleDown）一致
+    private func topPinnedBaseYWorld(offset: CGFloat) -> CGFloat {
+        let barTopScreen: CGFloat = safeAreaInsets.top + 8
+        let baseW: CGFloat = 520
+        let availableW = max(0, (bounds.width - safeAreaInsets.left - safeAreaInsets.right - 24))
+        let scaleFactor = min(1, availableW / max(1, baseW))
+        let barHeightScreen: CGFloat = 32 * scaleFactor
+        let gapScreen: CGFloat = 12 // 你选择的额外间距
+        let barBottomPlusGapScreen = barTopScreen + barHeightScreen + gapScreen
+        return offset + barBottomPlusGapScreen / max(zoomScale, 0.0001)
+    }
     
     /// 在屏幕坐标系绘制顶部栏目（Thread/Type 下拉 + 缩放% + 复位）
     private func drawHUDScreenSpace(context: CGContext) {
@@ -1747,8 +1761,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         guard !selectedIndices.isEmpty else { return [] }
         let drawingHeight = customHeight ?? bounds.height
         let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
-        // 世界坐标阈值：顶部内边距在世界中固定为 contentOffset + edgePadding
-        let topY = contentOffset + edgePadding
+        // 世界坐标阈值：顶部悬停边界改为“顶部栏目底部 + 额外间距”
+        let topY = topPinnedBaseYWorld(offset: contentOffset)
         let stride = EventEntity.itemHeight + EventEntity.itemSpacing
         
         // 收集候选并按实际 position.top 升序排序（越靠上越先处理）
@@ -2397,8 +2411,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         let stride = EventEntity.itemHeight + EventEntity.itemSpacing
         let viewportHWorld = viewportWorldSize().height
 
-        // 顶部动态边界：contentOffset(newOffset) + edgePadding + 已堆叠高度
-        let topEdge = newOffset + edgePadding + CGFloat(pinnedTopIndices.count) * stride
+        // 顶部动态边界：contentOffset(newOffset) + (顶部栏目底部+间距) + 已堆叠高度
+        let topEdge = topPinnedBaseYWorld(offset: newOffset) + CGFloat(pinnedTopIndices.count) * stride
         // 底部动态边界：contentOffset(newOffset) + viewportHWorld - edgePadding - 已堆叠高度
         let bottomEdge = newOffset + viewportHWorld - edgePadding - CGFloat(pinnedBottomIndices.count) * stride
         
@@ -2423,9 +2437,10 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         case .top:
             // 若顶部已有堆叠悬浮，则将单锚（绿圈）放置在堆叠之后的第一个槽位，避免与堆叠重叠
             if !pinnedTopIndices.isEmpty {
-                pinnedMinY = contentOffset + edgePadding + CGFloat(pinnedTopIndices.count) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+                pinnedMinY = topPinnedBaseYWorld(offset: contentOffset)
+                    + CGFloat(pinnedTopIndices.count) * (EventEntity.itemHeight + EventEntity.itemSpacing)
             } else {
-                pinnedMinY = contentOffset + edgePadding
+                pinnedMinY = topPinnedBaseYWorld(offset: contentOffset)
             }
         case .bottom:
             // 若底部已有堆叠悬浮，则将单锚（绿圈）放置在堆叠之上的第一个槽位，避免与堆叠重叠
@@ -2437,7 +2452,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             }
         case .none:
             // 不应调用；提供一个合理默认值
-            pinnedMinY = contentOffset + edgePadding
+            pinnedMinY = topPinnedBaseYWorld(offset: contentOffset)
         }
         let dx = indentWorld(for: recordIndex)
         return CGRect(
@@ -2449,7 +2464,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     }
     /// 顶部堆叠位置的绘制 rect（按 stackOffset 0,1,2... 逐条向下堆叠）
     private func anchoredPinnedRect(in drawingBounds: CGRect, recordIndex: Int, stackOffset: Int) -> CGRect {
-        let pinnedMinY = contentOffset + edgePadding + CGFloat(stackOffset) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+        let pinnedMinY = topPinnedBaseYWorld(offset: contentOffset)
+            + CGFloat(stackOffset) * (EventEntity.itemHeight + EventEntity.itemSpacing)
         let dx = indentWorld(for: recordIndex)
         return CGRect(
             x: drawingBounds.minX + 12 + dx,

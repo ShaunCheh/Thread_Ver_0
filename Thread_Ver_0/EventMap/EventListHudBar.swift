@@ -98,8 +98,8 @@ struct EventListHudBar {
     
     // MARK: - Draw
     mutating func draw(context: CGContext, input: Input) {
-        // 方案A：避让顶部冻结区
-        let topAvoidY = max(input.safeInsets.top + 8, input.topFrozenBottomY + 8)
+        // 顶部栏目固定在上方：不再依赖 pinned 冻结区避让（避免循环依赖）
+        let topAvoidY = input.safeInsets.top + 8
         let screenLeft = input.safeInsets.left + 12
         let screenRight = input.bounds.width - input.safeInsets.right - 12
         let availableW = max(0, screenRight - screenLeft)
