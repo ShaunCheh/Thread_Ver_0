@@ -594,7 +594,10 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func viewportScreenSize() -> CGSize {
-        CGSize(width: customWidth ?? bounds.width, height: customHeight ?? bounds.height)
+        let w = customWidth ?? bounds.width
+        let fullH = customHeight ?? bounds.height
+        let top = listViewportTopYScreen()
+        return CGSize(width: w, height: max(0, fullH - top))
     }
 
     private func viewportWorldSize() -> CGSize {
@@ -605,7 +608,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
 
     private func screenToWorld(_ p: CGPoint) -> CGPoint {
         let s = max(zoomScale, 0.0001)
-        return CGPoint(x: contentOffsetX + p.x / s, y: contentOffset + p.y / s)
+        // 分区：列表视口屏幕 y=0 起点在顶部栏目底边，因此需要减去列表视口 top
+        let localY = p.y - listViewportTopYScreen()
+        return CGPoint(x: contentOffsetX + p.x / s, y: contentOffset + localY / s)
     }
 
     private func clampOffsetsToBounds() {
@@ -1010,6 +1015,10 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     private var hudBar: EventListHudBar = .init()
     fileprivate var isHudDropdownOpen: Bool { hudBar.isDropdownOpen }
     
+    /// 顶部栏目在屏幕坐标中的“基准尺寸”（用于分区：栏目独占区域 + 列表视口从栏目底边开始）
+    /// - 说明：栏目外框宽度实际会铺满可用宽度；这里的 width 主要用于内部内容布局基准
+    private let hudBarSize: CGSize = CGSize(width: 520, height: 40)
+    
     /// 外部筛选单一真源（来自 RecordList）
     var selectedThreadUUID: String? = nil {
         didSet {
@@ -1069,16 +1078,16 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         return bottomWorld * zoomScale
     }
 
-    /// 顶部栏目固定后：顶部悬停/顶部堆叠的“世界坐标”起点（等于顶部栏目底部 + 额外间距）
+    /// 顶部栏目独占区域后：顶部悬停/顶部堆叠的“世界坐标”起点（等于列表视口顶部）
+    /// - 语义：列表视口的屏幕 y=0 已对应“顶部栏目外框底边”，因此这里不再叠加栏目高度/间距
     /// - 参数 offset: 当前 contentOffset（世界坐标视口原点 y）
-    /// - 注意：这里的 scaleFactor 必须与栏目方案1（520×32 + scaleDown）一致
     private func topPinnedBaseYWorld(offset: CGFloat) -> CGFloat {
-        let barTopScreen: CGFloat = safeAreaInsets.top + 8
-        // 外框已改为全宽；这里使用栏目外框的固定高度（32pt），不随 scaleDown 缩放
-        let barHeightScreen: CGFloat = 32
-        let gapScreen: CGFloat = 12 // 你选择的额外间距
-        let barBottomPlusGapScreen = barTopScreen + barHeightScreen + gapScreen
-        return offset + barBottomPlusGapScreen / max(zoomScale, 0.0001)
+        offset
+    }
+    
+    /// 分区：列表视口在屏幕坐标中的 top（等于顶部栏目外框底边）
+    private func listViewportTopYScreen() -> CGFloat {
+        (safeAreaInsets.top + 8) + hudBarSize.height
     }
     
     /// 在屏幕坐标系绘制顶部栏目（Thread/Type 下拉 + 缩放% + 复位）
@@ -1087,7 +1096,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             bounds: bounds,
             safeInsets: EventListHudBar.SafeInsets(top: safeAreaInsets.top, left: safeAreaInsets.left, right: safeAreaInsets.right),
             topFrozenBottomY: topFrozenScreenBottomY(),
-            barSize: CGSize(width: 520, height: 32),
+            barSize: hudBarSize,
             align: .center,
             overflow: .scaleDown,
             enableScaleDown: false,
@@ -2156,7 +2165,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             bounds: bounds,
             safeInsets: EventListHudBar.SafeInsets(top: safeAreaInsets.top, left: safeAreaInsets.left, right: safeAreaInsets.right),
             topFrozenBottomY: topFrozenScreenBottomY(),
-            barSize: CGSize(width: 520, height: 32),
+            barSize: hudBarSize,
             align: .center,
             overflow: .scaleDown,
             enableScaleDown: false,
@@ -2208,6 +2217,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             
             // 若该 touch 已被 HUD 吞掉，跳过后续命中逻辑
             if touchResponders[touch] != nil { continue }
+            
+            // 分区：列表命中仅在“列表视口”内（栏目区域不参与列表交互）
+            if touchLocation.y < listViewportTopYScreen() { continue }
             
             // 最优先检测蓝色圆圈（图片预览）
             if let blueIndex = checkBlueCircleTap(at: touchLocation) {
@@ -2380,7 +2392,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 bounds: bounds,
                 safeInsets: EventListHudBar.SafeInsets(top: safeAreaInsets.top, left: safeAreaInsets.left, right: safeAreaInsets.right),
                 topFrozenBottomY: topFrozenScreenBottomY(),
-                barSize: CGSize(width: 520, height: 32),
+                barSize: hudBarSize,
                 align: .center,
                 overflow: .scaleDown,
                 enableScaleDown: false,
@@ -2500,7 +2512,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 bounds: bounds,
                 safeInsets: EventListHudBar.SafeInsets(top: safeAreaInsets.top, left: safeAreaInsets.left, right: safeAreaInsets.right),
                 topFrozenBottomY: topFrozenScreenBottomY(),
-                barSize: CGSize(width: 520, height: 32),
+                barSize: hudBarSize,
                 align: .center,
                 overflow: .scaleDown,
                 enableScaleDown: false,
@@ -2781,13 +2793,19 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
         
-        // 确定绘制区域：根据 customWidth 和 customHeight 构造，或使用 bounds
+        // 分区：顶部栏目独占上方区域；列表绘制/命中视口从栏目外框底边开始
         let drawingWidth = customWidth ?? bounds.width
-        let drawingHeight = customHeight ?? bounds.height
-        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+        let fullHeight = customHeight ?? bounds.height
+        let listTopScreen = listViewportTopYScreen()
+        let listHeight = max(0, fullHeight - listTopScreen)
+        let listViewportRectScreen = CGRect(x: 0, y: listTopScreen, width: drawingWidth, height: listHeight)
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listHeight)
         
-        // 保存上下文状态并添加裁剪区域（防止超出边界绘制）
+        // 保存上下文状态并裁剪到“列表视口”（确保列表不会绘制到栏目区域）
         context.saveGState()
+        context.clip(to: listViewportRectScreen)
+        // 列表局部坐标：把 (0,0) 原点下移到栏目底边
+        context.translateBy(x: 0, y: listTopScreen)
         context.clip(to: drawingBounds)
 
         // 世界窗口（用于虚拟化判断）
@@ -3424,16 +3442,16 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         
         // 退出世界坐标变换（保留裁剪）
         context.restoreGState()
-        
-        // HUD（屏幕坐标，不随缩放/滚动），并避开顶部冻结区
-        drawHUDScreenSpace(context: context)
-        
-        // 恢复上下文状态（结束内容裁剪）
+
+        // 恢复上下文状态（结束列表视口裁剪/平移）
         context.restoreGState()
+        
+        // HUD（屏幕坐标，不随缩放/滚动；包含 dropdown overlay，应绘制在列表之上）
+        drawHUDScreenSpace(context: context)
         
         // 在裁剪区域外绘制边框（边框固定，不随内容滚动）
         if showBorder {
-            let borderPath = UIBezierPath(rect: drawingBounds)
+            let borderPath = UIBezierPath(rect: listViewportRectScreen)
             context.setStrokeColor(UIColor.systemBlue.cgColor)
             context.setLineWidth(2)
             borderPath.stroke()
@@ -3568,6 +3586,15 @@ class EventListDrawViewMac: NSView {
     private var hudBar: EventListHudBar = .init()
     fileprivate var isHudDropdownOpen: Bool { hudBar.isDropdownOpen }
     
+    /// 顶部栏目在屏幕坐标中的“基准尺寸”（用于分区：栏目独占区域 + 列表视口从栏目底边开始）
+    private let hudBarSize: CGSize = CGSize(width: 520, height: 40)
+    
+    /// 分区：列表视口在屏幕坐标中的 top（等于顶部栏目外框底边）
+    /// - macOS 本 view 为 flipped 坐标系，顶部从 y=0 开始向下增加，与 iOS 一致
+    private func listViewportTopYScreen() -> CGFloat {
+        8 + hudBarSize.height
+    }
+    
     var selectedThreadUUID: String? = nil { didSet { needsDisplay = true } }
     var selectedRecordType: Record.RecordType? = nil { didSet { needsDisplay = true } }
     var onFilterChanged: ((String?, Record.RecordType?) -> Void)? = nil
@@ -3593,7 +3620,7 @@ class EventListDrawViewMac: NSView {
             bounds: bounds,
             safeInsets: .zero,
             topFrozenBottomY: 0,
-            barSize: CGSize(width: 520, height: 32),
+            barSize: hudBarSize,
             align: .center,
             overflow: .scaleDown,
             enableScaleDown: false,
@@ -3643,7 +3670,10 @@ class EventListDrawViewMac: NSView {
     private var zoomAnimAnchorWorld: CGPoint = .zero
 
     private func viewportScreenSize() -> CGSize {
-        CGSize(width: customWidth ?? bounds.width, height: customHeight ?? bounds.height)
+        let w = customWidth ?? bounds.width
+        let fullH = customHeight ?? bounds.height
+        let top = listViewportTopYScreen()
+        return CGSize(width: w, height: max(0, fullH - top))
     }
 
     private func isViewportReady() -> Bool {
@@ -3677,7 +3707,8 @@ class EventListDrawViewMac: NSView {
 
     private func screenToWorld(_ p: CGPoint) -> CGPoint {
         let s = max(zoomScale, 0.0001)
-        return CGPoint(x: contentOffsetX + p.x / s, y: contentOffset + p.y / s)
+        let localY = p.y - listViewportTopYScreen()
+        return CGPoint(x: contentOffsetX + p.x / s, y: contentOffset + localY / s)
     }
 
     private func clampOffsetsToBounds() {
@@ -4325,7 +4356,7 @@ class EventListDrawViewMac: NSView {
             bounds: bounds,
             safeInsets: .zero,
             topFrozenBottomY: 0,
-            barSize: CGSize(width: 520, height: 32),
+            barSize: hudBarSize,
             align: .center,
             overflow: .scaleDown,
             enableScaleDown: false,
@@ -4394,7 +4425,7 @@ class EventListDrawViewMac: NSView {
                 bounds: bounds,
                 safeInsets: .zero,
                 topFrozenBottomY: 0,
-                barSize: CGSize(width: 520, height: 32),
+                barSize: hudBarSize,
                 align: .center,
                 overflow: .scaleDown,
                 enableScaleDown: false,
@@ -4470,7 +4501,7 @@ class EventListDrawViewMac: NSView {
                 bounds: bounds,
                 safeInsets: .zero,
                 topFrozenBottomY: 0,
-                barSize: CGSize(width: 520, height: 32),
+                barSize: hudBarSize,
                 align: .center,
                 overflow: .scaleDown,
                 enableScaleDown: false,
@@ -4652,13 +4683,19 @@ class EventListDrawViewMac: NSView {
         
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         
-        // 确定绘制区域：根据 customWidth 和 customHeight 构造，或使用 bounds
+        // 分区：顶部栏目独占上方区域；列表绘制/命中视口从栏目外框底边开始
         let drawingWidth = customWidth ?? bounds.width
-        let drawingHeight = customHeight ?? bounds.height
-        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+        let fullHeight = customHeight ?? bounds.height
+        let listTopScreen = listViewportTopYScreen()
+        let listHeight = max(0, fullHeight - listTopScreen)
+        let listViewportRectScreen = CGRect(x: 0, y: listTopScreen, width: drawingWidth, height: listHeight)
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listHeight)
         
-        // 保存上下文状态并添加裁剪区域（防止超出边界绘制）
+        // 保存上下文状态并裁剪到“列表视口”（确保列表不会绘制到栏目区域）
         context.saveGState()
+        context.clip(to: listViewportRectScreen)
+        // 列表局部坐标：把 (0,0) 原点下移到栏目底边
+        context.translateBy(x: 0, y: listTopScreen)
         context.clip(to: drawingBounds)
 
         let topWorld = contentOffset
@@ -4854,15 +4891,15 @@ class EventListDrawViewMac: NSView {
         // 退出世界坐标变换（保留裁剪）
         context.restoreGState()
         
-        // HUD（屏幕坐标，不随缩放/滚动）
-        drawHUDScreenSpace(context: context)
-        
-        // 恢复上下文状态（结束内容裁剪）
+        // 恢复上下文状态（结束列表视口裁剪/平移）
         context.restoreGState()
+        
+        // HUD（屏幕坐标，不随缩放/滚动；包含 dropdown overlay，应绘制在列表之上）
+        drawHUDScreenSpace(context: context)
         
         // 在裁剪区域外绘制边框（边框固定，不随内容滚动）
         if showBorder {
-            let borderPath = NSBezierPath(rect: drawingBounds)
+            let borderPath = NSBezierPath(rect: listViewportRectScreen)
             NSColor.systemBlue.setStroke()
             borderPath.lineWidth = 2
             borderPath.stroke()

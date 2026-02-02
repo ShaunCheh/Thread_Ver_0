@@ -240,6 +240,12 @@ struct EventListHudBar {
 
         let barRectBase = CGRect(x: 0, y: 0, width: contentBaseW, height: contentBaseH)
         
+        // 栏目外框需比控件更高：上下边界与控件之间留出间距
+        // 控件在 barRectBase 内垂直居中，且控件高度 < barRectBase.height
+        let controlInsetY: CGFloat = 4
+        let controlY = barRectBase.minY + controlInsetY
+        let controlH = max(0, barRectBase.height - controlInsetY * 2)
+        
         // ---------- Geometry (compute first; draw later) ----------
         #if os(iOS)
         let btnFont = UIFont.systemFont(ofSize: 12, weight: .semibold)
@@ -262,11 +268,10 @@ struct EventListHudBar {
         let resetTextSize = resetTitle.size(withAttributes: btnAttrs)
         let refreshTextSize = refreshTitle.size(withAttributes: btnAttrs)
         let btnPaddingX: CGFloat = 10
-        let btnPaddingY: CGFloat = 6
         let resetW = resetTextSize.width + btnPaddingX * 2
         let refreshW = refreshTextSize.width + btnPaddingX * 2
-        let resetRectBase = CGRect(x: barRectBase.maxX - resetW, y: barRectBase.minY, width: resetW, height: barRectBase.height)
-        let refreshRectBase = CGRect(x: resetRectBase.minX - 8 - refreshW, y: barRectBase.minY, width: refreshW, height: barRectBase.height)
+        let resetRectBase = CGRect(x: barRectBase.maxX - resetW, y: controlY, width: resetW, height: controlH)
+        let refreshRectBase = CGRect(x: resetRectBase.minX - 8 - refreshW, y: controlY, width: refreshW, height: controlH)
 
         // ---------- Percent Text (left of reset) geometry ----------
         #if os(iOS)
@@ -315,21 +320,20 @@ struct EventListHudBar {
             return "Type: \(t.rawValue)"
         }
         
-        let controlH = barRectBase.height
         let innerLeft: CGFloat = 8
         let rightGroupLeft = percentRectBase.minX
         let leftMaxW = max(0, rightGroupLeft - 12 - innerLeft)
         let threadW = min(220, max(140, leftMaxW * 0.62))
         let typeW = min(140, max(90, leftMaxW - threadW - 10))
         
-        let threadRectBase = CGRect(x: innerLeft, y: barRectBase.minY, width: threadW, height: controlH)
-        let typeRectBase = CGRect(x: threadRectBase.maxX + 10, y: barRectBase.minY, width: typeW, height: controlH)
+        let threadRectBase = CGRect(x: innerLeft, y: controlY, width: threadW, height: controlH)
+        let typeRectBase = CGRect(x: threadRectBase.maxX + 10, y: controlY, width: typeW, height: controlH)
 
         // ---------- Draw controls (clipped to bar rect) ----------
         context.saveGState()
         context.clip(to: barRectScreen)
         
-        // 进入内容局部坐标绘制（base 520×32），内容可 scaleDown；当 enableScaleDown=false 时 contentScale=1，改为横向滚动
+        // 进入内容局部坐标绘制（base=barSize），内容可 scaleDown；当 enableScaleDown=false 时 contentScale=1，改为横向滚动
         context.translateBy(x: barX + contentOriginX - scrollX, y: barY + contentOriginY)
         context.scaleBy(x: contentScale, y: contentScale)
         
