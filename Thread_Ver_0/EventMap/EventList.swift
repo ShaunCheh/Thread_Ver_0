@@ -2178,9 +2178,19 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             // 只跟踪一个 HUD pressed touch（避免多指同时按 HUD）
             if hudPressedTouch == nil {
                 hudPressedTouch = touch
-                // 若按在栏目空白处：beginHit 使用 .none 作为“栏内交互占用”，用于进入横向滚动
-                hudPressedBeginHit = insideBar ? hit : nil
-                hudPressedHit = (hit == .none ? nil : hit)
+                // beginHit 语义：
+                // - 命中具体控件（含 dropdown 选项）：beginHit=hit（用于“抬手触发/滑出取消”）
+                // - 栏内空白处：beginHit=.none（用于进入横向滚动，但不显示 pressed）
+                if hit != .none {
+                    hudPressedBeginHit = hit
+                    hudPressedHit = hit
+                } else if insideBar {
+                    hudPressedBeginHit = .none
+                    hudPressedHit = nil
+                } else {
+                    hudPressedBeginHit = nil
+                    hudPressedHit = nil
+                }
                 hudIsScrollingX = false
                 hudScrollBeginPoint = p
                 hudScrollBeginContentX = hudContentScrollX
@@ -4331,9 +4341,19 @@ class EventListDrawViewMac: NSView {
         let hit = hudBar.hitTarget(point: clickLocation, input: hudInput)
         let insideBar = hudBar.layout.barRect.contains(clickLocation)
         if hit != .none || insideBar {
-            // 若按在栏目空白处：beginHit 使用 .none 作为“栏内交互占用”，用于进入横向滚动
-            hudPressedBeginHit = insideBar ? hit : nil
-            hudPressedHit = (hit == .none ? nil : hit)
+            // beginHit 语义同 iOS：
+            // - 命中具体控件（含 dropdown 选项）：beginHit=hit
+            // - 栏内空白处：beginHit=.none（用于进入横向滚动）
+            if hit != .none {
+                hudPressedBeginHit = hit
+                hudPressedHit = hit
+            } else if insideBar {
+                hudPressedBeginHit = .none
+                hudPressedHit = nil
+            } else {
+                hudPressedBeginHit = nil
+                hudPressedHit = nil
+            }
             hudIsScrollingX = false
             hudScrollBeginPoint = clickLocation
             hudScrollBeginContentX = hudContentScrollX
