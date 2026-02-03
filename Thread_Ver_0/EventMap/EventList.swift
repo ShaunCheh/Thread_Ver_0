@@ -600,6 +600,19 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         return CGSize(width: w, height: max(0, fullH - top))
     }
 
+    private func listViewportRectScreen() -> CGRect {
+        let w = customWidth ?? bounds.width
+        let fullH = customHeight ?? bounds.height
+        let top = listViewportTopYScreen()
+        return CGRect(x: 0, y: top, width: w, height: max(0, fullH - top))
+    }
+
+    private func worldTransformForCurrentViewport() -> CanvasWorldTransform {
+        let viewport = CanvasViewport(screenRect: listViewportRectScreen())
+        let camera = CanvasCamera2D(scale: zoomScale, offsetWorld: CGPoint(x: contentOffsetX, y: contentOffset))
+        return CanvasWorldTransform(camera: camera, viewport: viewport)
+    }
+
     private func viewportWorldSize() -> CGSize {
         let screen = viewportScreenSize()
         let s = max(zoomScale, 0.0001)
@@ -607,10 +620,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func screenToWorld(_ p: CGPoint) -> CGPoint {
-        let s = max(zoomScale, 0.0001)
-        // 分区：列表视口屏幕 y=0 起点在顶部栏目底边，因此需要减去列表视口 top
-        let localY = p.y - listViewportTopYScreen()
-        return CGPoint(x: contentOffsetX + p.x / s, y: contentOffset + localY / s)
+        worldTransformForCurrentViewport().screenToWorld(p)
     }
 
     private func clampOffsetsToBounds() {
@@ -925,8 +935,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         }
     }
     
-    // MARK: - Anchoring state (iOS)
-    private enum AnchorEdge { case none, top, bottom }
+    // MARK: - Anchoring / linking state (iOS) - Shared models (see EventListInteractionModels.swift)
     /// 锚定行：使用 Record.uuid 作为稳定身份（避免筛选/重排导致 index 过期）
     private var anchoredRecordUUID: String? = nil
     private var anchoredEdge: AnchorEdge = .none
@@ -936,22 +945,11 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     private var pinnedBottomRecordUUIDs: [String] = []
     private let edgePadding: CGFloat = 12
 
-    private struct CircleLineState {
-        /// 源圆圈所属记录（Record.uuid）
-        let circleRecordUUID: String
-        var touchPoint: CGPoint
-        // 最近一次触发触感反馈的目标圆圈所属记录（防止在同一目标内重复触发）
-        var lastHapticTargetUUID: String? = nil
-    }
     /// 统一的连线状态（仅用于绿圈“连线状态”会话）
-    private enum LinkingMode { case green }
-    private struct LinkingState { var mode: LinkingMode; var sourceUUID: String; var greenTouchCount: Int }
     private var linkingState: LinkingState? = nil
     /// 红圈“被选中状态”的多选集合（蓝色高亮）
     private var selectedRecordUUIDs: Set<String> = []
     /// 锚定需求栈：选中先入栈，连线后入栈；结束连线或取消选中时出栈
-    private enum AnchorLayerType { case selected, linking }
-    private struct AnchorLayer { let type: AnchorLayerType; let uuid: String }
     private var anchorStack: [AnchorLayer] = []
     
     /// 当前 records 的 uuid -> index 映射（records 更新时重建）
@@ -1011,13 +1009,77 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// pinch 过程中用于诊断：按 scale bucket 降采样
     private var lastIndentRuntimeBucket: Int? = nil
     
-    // MARK: - HUD (iOS, screen-space) - TopBar “栏目”
-    private var hudBar: EventListHudBar = .init()
-    fileprivate var isHudDropdownOpen: Bool { hudBar.isDropdownOpen }
+    // MARK: - HUD (iOS, screen-space) - TopBar “栏目” (CanvasUI 方案A)
+    private let canvasHudID: CanvasUIID = CanvasUIID(raw: "eventlist.hud")
+    private var canvasHudRuntime: CanvasUIRuntime = CanvasUIRuntime()
+    fileprivate var isHudDropdownOpen: Bool { canvasHudIsDropdownOpen() }
     
     /// 顶部栏目在屏幕坐标中的“基准尺寸”（用于分区：栏目独占区域 + 列表视口从栏目底边开始）
     /// - 说明：栏目外框宽度实际会铺满可用宽度；这里的 width 主要用于内部内容布局基准
     private let hudBarSize: CGSize = CGSize(width: 520, height: 40)
+
+    private func canvasHudIsDropdownOpen() -> Bool {
+        let st = canvasHudRuntime.getState(canvasHudID, EventListCanvasHud.State.self) { .init() }
+        return st.dropdown != .none
+    }
+
+    private func canvasHudEnv() -> CanvasUIEnv {
+        CanvasUIEnv(bounds: bounds, safeInsets: CanvasInsets(safeAreaInsets))
+    }
+
+    private func makeCanvasHud(onAction: @escaping (EventListCanvasHud.Action) -> Void) -> EventListCanvasHud {
+        EventListCanvasHud(
+            id: canvasHudID,
+            model: .init(
+                barSize: hudBarSize,
+                align: .center,
+                useRoundedCorners: false,
+                zoomScale: zoomScale,
+                threads: threads,
+                selectedThreadUUID: selectedThreadUUID,
+                selectedRecordType: selectedRecordType,
+                isLoading: isLoading
+            ),
+            onAction: onAction
+        )
+    }
+
+    private func handleCanvasHudAction(_ action: EventListCanvasHud.Action) {
+        switch action {
+        case .none:
+            break
+        case .reset:
+            setCameraFromExternal(.default, animated: false)
+        case .refresh:
+            if !isLoading { onRefreshRequested?() }
+        case .toggleThreadDropdown, .toggleTypeDropdown, .closeDropdown, .threadPageUp, .threadPageDown:
+            break
+        case .selectThread(let uuid):
+            selectedThreadUUID = uuid
+            onFilterChanged?(selectedThreadUUID, selectedRecordType)
+        case .selectType(let t):
+            selectedRecordType = t
+            onFilterChanged?(selectedThreadUUID, selectedRecordType)
+        }
+        setNeedsDisplay()
+    }
+
+    private func canvasHudFrame() -> CGRect {
+        makeCanvasHud(onAction: { _ in }).layout(env: canvasHudEnv(), rt: canvasHudRuntime)
+    }
+
+    @discardableResult
+    private func dispatchCanvasHudPointer(
+        id: Int,
+        phase: CanvasPointerPhase,
+        location: CGPoint,
+        delta: CGPoint = .zero
+    ) -> Bool {
+        let env = canvasHudEnv()
+        let element = makeCanvasHud(onAction: { [weak self] action in self?.handleCanvasHudAction(action) })
+        let frame = element.layout(env: env, rt: canvasHudRuntime)
+        return element.handle(CanvasPointerEvent(id: id, phase: phase, location: location, delta: delta, flags: 0), frame: frame, env: env, rt: canvasHudRuntime)
+    }
     
     /// 外部筛选单一真源（来自 RecordList）
     var selectedThreadUUID: String? = nil {
@@ -1048,19 +1110,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// 刷新中：用于 HUD 按钮禁用态展示
     var isLoading: Bool = false { didSet { setNeedsDisplay() } }
     
-    // MARK: - HUD press state (iOS)
-    private var hudPressedTouch: UITouch? = nil
-    /// 初次按下命中的目标（用于“抬手触发/滑出取消”语义）
-    private var hudPressedBeginHit: EventListHudBar.Hit? = nil
-    /// 当前按下态（仅用于绘制高亮；滑出会变为 nil）
-    private var hudPressedHit: EventListHudBar.Hit? = nil
-    
-    // MARK: - HUD horizontal scroll (iOS)
-    private var hudContentScrollX: CGFloat = 0
-    private var hudIsScrollingX: Bool = false
-    private var hudScrollBeginPoint: CGPoint = .zero
-    private var hudScrollBeginContentX: CGFloat = 0
-    private var lastHudScrollLogX: CGFloat = 0
+    // MARK: - HUD press/scroll state
+    // 已迁移到 CanvasUIRuntime 的 retained state（EventListCanvasHud.State）
     
     /// 方案A：计算顶部冻结区在“屏幕坐标”的底边（用于 HUD 避让）
     private func topFrozenScreenBottomY() -> CGFloat {
@@ -1090,26 +1141,13 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         (safeAreaInsets.top + 8) + hudBarSize.height
     }
     
-    /// 在屏幕坐标系绘制顶部栏目（Thread/Type 下拉 + 缩放% + 复位）
+    /// 在屏幕坐标系绘制顶部栏目（CanvasUI 方案A）
     private func drawHUDScreenSpace(context: CGContext) {
-        let input = EventListHudBar.Input(
-            bounds: bounds,
-            safeInsets: EventListHudBar.SafeInsets(top: safeAreaInsets.top, left: safeAreaInsets.left, right: safeAreaInsets.right),
-            topFrozenBottomY: topFrozenScreenBottomY(),
-            barSize: hudBarSize,
-            align: .center,
-            overflow: .scaleDown,
-            enableScaleDown: false,
-            contentScrollX: hudContentScrollX,
-            useRoundedCorners: false,
-            isLoading: isLoading,
-            pressedHit: hudPressedHit,
-            zoomScale: zoomScale,
-            threads: threads,
-            selectedThreadUUID: selectedThreadUUID,
-            selectedRecordType: selectedRecordType
-        )
-        hudBar.draw(context: context, input: input)
+        canvasHudRuntime.beginFrame()
+        let env = canvasHudEnv()
+        let element = makeCanvasHud(onAction: { [weak self] action in self?.handleCanvasHudAction(action) })
+        let barFrame = element.layout(env: env, rt: canvasHudRuntime)
+        element.draw(ctx: CanvasUIRenderContext(cg: context, env: env), frame: barFrame, rt: canvasHudRuntime)
     }
 
     var records: [Record] = [] {
@@ -1167,10 +1205,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
 
     // MARK: - Date header rows (display model)
     /// 将“日期”作为独立一行插入到自绘制列表中（不带圆圈/不可交互）
-    private enum DisplayItem {
-        case dateHeader(String)   // 已格式化的日期文本（yyyy-MM-dd）
-        case record(Int)          // records 的原始索引
-    }
+    private typealias DisplayItem = EventListDisplayItem
     
     private let dateHeaderHeight: CGFloat = 24
     private var displayItems: [DisplayItem] = []
@@ -1520,8 +1555,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// 检测点击位置是否在某个绿色圆圈上
     private func checkCircleTap(at point: CGPoint) -> Int? {
         let drawingWidth = customWidth ?? bounds.width
-        let drawingHeight = customHeight ?? bounds.height
-        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+        let listH = viewportScreenSize().height
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listH)
         let worldPoint = screenToWorld(point)
         
         // 优先检测：若存在顶部/底部堆叠或单锚并贴边，使用固定 rect 的绿圈命中
@@ -1588,8 +1623,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// 检测点击位置是否在某个红色圆圈上
     private func checkRedCircleTap(at point: CGPoint) -> Int? {
         let drawingWidth = customWidth ?? bounds.width
-        let drawingHeight = customHeight ?? bounds.height
-        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+        let listH = viewportScreenSize().height
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listH)
         let worldPoint = screenToWorld(point)
 
         // 优先检测：若存在顶部/底部堆叠或单锚并贴边，使用固定 rect 的红圈命中
@@ -1665,8 +1700,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// 检测点击位置是否在某个橙色圆圈上（编辑）
     private func checkEditCircleTap(at point: CGPoint) -> Int? {
         let drawingWidth = customWidth ?? bounds.width
-        let drawingHeight = customHeight ?? bounds.height
-        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+        let listH = viewportScreenSize().height
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listH)
         let worldPoint = screenToWorld(point)
         
         do {
@@ -1741,8 +1776,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// - Returns: record索引，如果点击到蓝色圆圈
     private func checkBlueCircleTap(at point: CGPoint) -> Int? {
         let drawingWidth = customWidth ?? bounds.width
-        let drawingHeight = customHeight ?? bounds.height
-        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+        let listH = viewportScreenSize().height
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listH)
         let worldPoint = screenToWorld(point)
 
         // 优先检测：若存在顶部/底部堆叠或单锚并贴边，使用固定 rect 的蓝圈命中
@@ -1913,8 +1948,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// 越过该阈值，就立即进入堆叠；从而保证“越过已堆叠行的下边缘即可悬浮”。
     private func computePinnedTopCandidates() -> [String] {
         guard !selectedRecordUUIDs.isEmpty else { return [] }
-        let drawingHeight = customHeight ?? bounds.height
-        let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
+        let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: viewportScreenSize().height)
         // 世界坐标阈值：顶部悬停边界改为“顶部栏目底部 + 额外间距”
         let topY = topPinnedBaseYWorld(offset: contentOffset)
         let stride = EventEntity.itemHeight + EventEntity.itemSpacing
@@ -1945,8 +1979,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// 越过该阈值，就立即进入堆叠；实现“越过已堆叠行的上边缘即可悬浮”。
     private func computePinnedBottomCandidates() -> [String] {
         guard !selectedRecordUUIDs.isEmpty else { return [] }
-        let drawingHeight = customHeight ?? bounds.height
-        let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
+        let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: viewportScreenSize().height)
         // 世界坐标阈值：底部内边距在世界中固定为 contentOffset + viewportWorldHeight - edgePadding
         let bottomY = contentOffset + viewportWorldSize().height - edgePadding
         let stride = EventEntity.itemHeight + EventEntity.itemSpacing
@@ -2019,8 +2052,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// 世界坐标版本：用于缩放场景下的严格几何命中
     private func indexAt(worldPoint: CGPoint) -> Int? {
         let drawingWidth = customWidth ?? bounds.width
-        let drawingHeight = customHeight ?? bounds.height
-        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+        let listH = viewportScreenSize().height
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listH)
         // 顶部堆叠命中优先
         if !pinnedTopRecordUUIDs.isEmpty {
             for (stackIdx, uuid) in pinnedTopRecordUUIDs.enumerated() {
@@ -2094,8 +2127,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// 世界坐标版本：用于缩放场景下的严格几何命中
     private func circleIndexAt(worldPoint: CGPoint) -> Int? {
         let drawingWidth = customWidth ?? bounds.width
-        let drawingHeight = customHeight ?? bounds.height
-        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
+        let listH = viewportScreenSize().height
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listH)
 
         let circleRadius: CGFloat = 12
 
@@ -2156,58 +2189,17 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         // 任何新触摸开始都立即停止惯性，避免“惯性+手指接管”叠加
         stopDeceleration()
         
-        // HUD 命中优先（按下高亮；抬手触发；滑出取消；dropdown 同规则）
+        // HUD 命中优先（CanvasUI 方案A：按下高亮；抬手触发；滑出取消；dropdown overlay 同规则）
         class HudTapResponder: TouchResponder {
             func handleMove(touch: UITouch, in view: UIView) {}
             func handleEnd(touch: UITouch) {}
         }
-        let hudInput = EventListHudBar.Input(
-            bounds: bounds,
-            safeInsets: EventListHudBar.SafeInsets(top: safeAreaInsets.top, left: safeAreaInsets.left, right: safeAreaInsets.right),
-            topFrozenBottomY: topFrozenScreenBottomY(),
-            barSize: hudBarSize,
-            align: .center,
-            overflow: .scaleDown,
-            enableScaleDown: false,
-            contentScrollX: hudContentScrollX,
-            useRoundedCorners: false,
-            isLoading: isLoading,
-            pressedHit: nil,
-            zoomScale: zoomScale,
-            threads: threads,
-            selectedThreadUUID: selectedThreadUUID,
-            selectedRecordType: selectedRecordType
-        )
         for touch in touches {
             let p = touch.location(in: self)
-            let hit = hudBar.hitTarget(point: p, input: hudInput)
-            let insideBar = hudBar.layout.barRect.contains(p)
-            guard hit != .none || insideBar else { continue }
-            
-            // 只跟踪一个 HUD pressed touch（避免多指同时按 HUD）
-            if hudPressedTouch == nil {
-                hudPressedTouch = touch
-                // beginHit 语义：
-                // - 命中具体控件（含 dropdown 选项）：beginHit=hit（用于“抬手触发/滑出取消”）
-                // - 栏内空白处：beginHit=.none（用于进入横向滚动，但不显示 pressed）
-                if hit != .none {
-                    hudPressedBeginHit = hit
-                    hudPressedHit = hit
-                } else if insideBar {
-                    hudPressedBeginHit = .none
-                    hudPressedHit = nil
-                } else {
-                    hudPressedBeginHit = nil
-                    hudPressedHit = nil
-                }
-                hudIsScrollingX = false
-                hudScrollBeginPoint = p
-                hudScrollBeginContentX = hudContentScrollX
+            if dispatchCanvasHudPointer(id: touch.hashValue, phase: .began, location: p) {
+                touchResponders[touch] = HudTapResponder()
                 setNeedsDisplay()
             }
-            
-            // HUD 触点吞掉，避免触发滚动/其它命中
-            touchResponders[touch] = HudTapResponder()
         }
 
         // 为每个触摸点分配响应者
@@ -2357,7 +2349,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         // 如果全部触摸点都锁定了圆圈，提前输出调试信息
-        if !touchResponders.isEmpty && !hasActiveScrollResponder {
+        let hasAnyCircleResponder = touchResponders.values.contains { $0 is CircleResponder }
+        if hasAnyCircleResponder && !hasActiveScrollResponder {
             Debugger.log("📱 [滚动] 所有触摸点都锁定了圆圈，列表不滚动")
         }
 
@@ -2365,7 +2358,18 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
 
         // 为每个触摸点调用对应的响应者
         for touch in touches {
-            latestTouchPositions[touch] = touch.location(in: self)
+            let p = touch.location(in: self)
+            let prev = latestTouchPositions[touch] ?? p
+            latestTouchPositions[touch] = p
+
+            // HUD（CanvasUI）：若该 pointer 已在 HUD down/capture 中，则优先交给 HUD 处理并吞掉
+            if canvasHudRuntime.downId(pointerId: touch.hashValue) == canvasHudID {
+                let delta = CGPoint(x: p.x - prev.x, y: p.y - prev.y)
+                _ = dispatchCanvasHudPointer(id: touch.hashValue, phase: .moved, location: p, delta: delta)
+                setNeedsDisplay()
+                continue
+            }
+
             guard let responder = touchResponders[touch] else {
                 Debugger.error("⚠️ [触摸移动] Touch ID: \(touch.hashValue) 没有对应的响应者")
                 continue
@@ -2384,66 +2388,22 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 updateLineState(for: touch, point: touch.location(in: self))
             }
         }
-        
-        // HUD pressed/scroll tracking：滑出取消，滑回恢复；横向拖动进入滚动模式
-        if let pressedTouch = hudPressedTouch, touches.contains(pressedTouch) {
-            let p = pressedTouch.location(in: self)
-            let hudInput = EventListHudBar.Input(
-                bounds: bounds,
-                safeInsets: EventListHudBar.SafeInsets(top: safeAreaInsets.top, left: safeAreaInsets.left, right: safeAreaInsets.right),
-                topFrozenBottomY: topFrozenScreenBottomY(),
-                barSize: hudBarSize,
-                align: .center,
-                overflow: .scaleDown,
-                enableScaleDown: false,
-                contentScrollX: hudContentScrollX,
-                useRoundedCorners: false,
-                isLoading: isLoading,
-                pressedHit: nil,
-                zoomScale: zoomScale,
-                threads: threads,
-                selectedThreadUUID: selectedThreadUUID,
-                selectedRecordType: selectedRecordType
-            )
-            // 横向滚动优先：进入滚动模式后取消按钮 pressed，不触发点击
-            let dx = p.x - hudScrollBeginPoint.x
-            let dy = p.y - hudScrollBeginPoint.y
-            if !hudIsScrollingX && abs(dx) > 6 && abs(dx) > abs(dy) && hudBar.layout.maxScrollX > 0 {
-                hudIsScrollingX = true
-                hudPressedHit = nil
-                setNeedsDisplay()
-            }
-            if hudIsScrollingX {
-                let maxX = hudBar.layout.maxScrollX
-                let nextX = max(0, min(hudScrollBeginContentX - dx, maxX))
-                if abs(nextX - hudContentScrollX) > 0.2 {
-                    hudContentScrollX = nextX
-                    // 诊断：只在变化明显时打印（避免刷屏）
-                    if abs(hudContentScrollX - lastHudScrollLogX) > 12 {
-                        lastHudScrollLogX = hudContentScrollX
-                        Debugger.log(
-                            "🧭 HudScroll(iOS) | dx=\(String(format: "%.1f", dx)) dy=\(String(format: "%.1f", dy)) | beginX=\(String(format: "%.1f", hudScrollBeginContentX)) -> scrollX=\(String(format: "%.1f", hudContentScrollX)) / max=\(String(format: "%.1f", maxX))"
-                        )
-                    }
-                    setNeedsDisplay()
-                }
-            } else {
-                // 仅当按下的是具体控件（非空白）才做 pressed 恢复/取消
-                if let beginHit = hudPressedBeginHit, beginHit != .none {
-                    let currentHit = hudBar.hitTarget(point: p, input: hudInput)
-                    let nextPressed = (currentHit == beginHit) ? beginHit : nil
-                    if nextPressed != hudPressedHit {
-                        hudPressedHit = nextPressed
-                        setNeedsDisplay()
-                    }
-                }
-            }
-        }
     }
     
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         // 为每个触摸点调用结束回调并移除响应者
         for touch in touches {
+            let p = touch.location(in: self)
+
+            // HUD（CanvasUI）：抬手触发/滑出取消/横向滚动结束
+            if canvasHudRuntime.downId(pointerId: touch.hashValue) == canvasHudID {
+                _ = dispatchCanvasHudPointer(id: touch.hashValue, phase: .ended, location: p)
+                latestTouchPositions.removeValue(forKey: touch)
+                touchResponders.removeValue(forKey: touch)
+                setNeedsDisplay()
+                continue
+            }
+
             latestTouchPositions.removeValue(forKey: touch)
             guard let responder = touchResponders[touch] else {
                 Debugger.error("⚠️ [触摸结束] Touch ID: \(touch.hashValue) 没有对应的响应者")
@@ -2505,72 +2465,6 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             // 栈模式：不在触点结束时直接修改 anchoredIndex，交由 anchorStack 决定
         }
         
-        // HUD：抬手触发（仅当抬手仍在同一 Hit 内）
-        if let pressedTouch = hudPressedTouch, touches.contains(pressedTouch) {
-            let p = pressedTouch.location(in: self)
-            let hudInput = EventListHudBar.Input(
-                bounds: bounds,
-                safeInsets: EventListHudBar.SafeInsets(top: safeAreaInsets.top, left: safeAreaInsets.left, right: safeAreaInsets.right),
-                topFrozenBottomY: topFrozenScreenBottomY(),
-                barSize: hudBarSize,
-                align: .center,
-                overflow: .scaleDown,
-                enableScaleDown: false,
-                contentScrollX: hudContentScrollX,
-                useRoundedCorners: false,
-                isLoading: isLoading,
-                pressedHit: nil,
-                zoomScale: zoomScale,
-                threads: threads,
-                selectedThreadUUID: selectedThreadUUID,
-                selectedRecordType: selectedRecordType
-            )
-            if !hudIsScrollingX {
-                let endHit = hudBar.hitTarget(point: p, input: hudInput)
-                if let beginHit = hudPressedBeginHit, endHit == beginHit {
-                    let action = hudBar.action(for: beginHit, input: hudInput)
-                    if action != .none {
-                        switch action {
-                        case .reset:
-                            hudBar.state.dropdown = .none
-                            setCameraFromExternal(.default, animated: false)
-                        case .refresh:
-                            hudBar.state.dropdown = .none
-                            if !isLoading { onRefreshRequested?() }
-                        case .toggleThreadDropdown:
-                            hudBar.state.dropdown = (hudBar.state.dropdown == .thread) ? .none : .thread
-                        case .toggleTypeDropdown:
-                            hudBar.state.dropdown = (hudBar.state.dropdown == .type) ? .none : .type
-                        case .closeDropdown:
-                            hudBar.state.dropdown = .none
-                        case .threadPageUp:
-                            hudBar.state.threadPageStart = max(0, hudBar.state.threadPageStart - 10)
-                        case .threadPageDown:
-                            let entriesCount = 1 + threads.count
-                            let maxStart = max(0, entriesCount - 1)
-                            hudBar.state.threadPageStart = min(maxStart, hudBar.state.threadPageStart + 10)
-                        case .selectThread(let uuid):
-                            selectedThreadUUID = uuid
-                            hudBar.state.dropdown = .none
-                            onFilterChanged?(selectedThreadUUID, selectedRecordType)
-                        case .selectType(let t):
-                            selectedRecordType = t
-                            hudBar.state.dropdown = .none
-                            onFilterChanged?(selectedThreadUUID, selectedRecordType)
-                        case .none:
-                            break
-                        }
-                        setNeedsDisplay()
-                    }
-                }
-            }
-            hudPressedTouch = nil
-            hudPressedBeginHit = nil
-            hudPressedHit = nil
-            hudIsScrollingX = false
-            setNeedsDisplay()
-        }
-        
         // 仅当所有触点都结束时，才启动惯性（避免另一根手指还在圆圈交互时列表自己滑）
         if touchResponders.isEmpty {
             startDecelerationIfNeeded()
@@ -2587,6 +2481,17 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         // 为每个触摸点调用取消回调并移除响应者
         for touch in touches {
+            let p = touch.location(in: self)
+
+            // HUD（CanvasUI）：取消
+            if canvasHudRuntime.downId(pointerId: touch.hashValue) == canvasHudID {
+                _ = dispatchCanvasHudPointer(id: touch.hashValue, phase: .cancelled, location: p)
+                latestTouchPositions.removeValue(forKey: touch)
+                touchResponders.removeValue(forKey: touch)
+                setNeedsDisplay()
+                continue
+            }
+
             latestTouchPositions.removeValue(forKey: touch)
             guard let responder = touchResponders[touch] else {
                 Debugger.error("⚠️ [触摸取消] Touch ID: \(touch.hashValue) 没有对应的响应者")
@@ -2611,14 +2516,6 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             touchResponders.removeValue(forKey: touch)
 
             // 栈模式：取消触点不直接切换或清除锚定
-        }
-        
-        if let pressedTouch = hudPressedTouch, touches.contains(pressedTouch) {
-            hudPressedTouch = nil
-            hudPressedBeginHit = nil
-            hudPressedHit = nil
-            hudIsScrollingX = false
-            setNeedsDisplay()
         }
         
         // 取消时同样遵循：仅当没有任何触点时才启动惯性
@@ -2650,8 +2547,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     fileprivate func calculateVisibleIndices() -> (first: Int?, last: Int?, indices: [Int]) {
         guard !displayItems.isEmpty else { return (nil, nil, []) }
         
-        let drawingHeight = customHeight ?? bounds.height
-        let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
+        let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: viewportScreenSize().height)
         let topWorld = contentOffset
         let bottomWorld = contentOffset + viewportWorldSize().height
         
@@ -2689,8 +2585,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             return
         }
 
-        let drawingHeight = customHeight ?? bounds.height
-        let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
+        let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: viewportScreenSize().height)
 
         // 计算该行在内容世界坐标中的自然位置（不随 offset 变化）
         guard let rect = contentRectForRecordIndex(aIndex, in: drawingBounds, offset: newOffset) else {
@@ -2800,22 +2695,17 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         let listHeight = max(0, fullHeight - listTopScreen)
         let listViewportRectScreen = CGRect(x: 0, y: listTopScreen, width: drawingWidth, height: listHeight)
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listHeight)
-        
-        // 保存上下文状态并裁剪到“列表视口”（确保列表不会绘制到栏目区域）
-        context.saveGState()
-        context.clip(to: listViewportRectScreen)
-        // 列表局部坐标：把 (0,0) 原点下移到栏目底边
-        context.translateBy(x: 0, y: listTopScreen)
-        context.clip(to: drawingBounds)
 
         // 世界窗口（用于虚拟化判断）
         let topWorld = contentOffset
         let bottomWorld = contentOffset + viewportWorldSize().height
 
-        // 进入世界坐标绘制：先缩放再平移，确保 screen = (world - origin) * scale
-        context.saveGState()
-        context.scaleBy(x: zoomScale, y: zoomScale)
-        context.translateBy(x: -contentOffsetX, y: -contentOffset)
+        // 进入世界坐标绘制：统一走 CanvasWorldTransform + 视口裁剪（确保列表不会绘制到栏目区域）
+        let worldTransform = CanvasWorldTransform(
+            camera: CanvasCamera2D(scale: zoomScale, offsetWorld: CGPoint(x: contentOffsetX, y: contentOffset)),
+            viewport: CanvasViewport(screenRect: listViewportRectScreen)
+        )
+        canvasWithWorldContext(context, transform: worldTransform, clipRectScreen: listViewportRectScreen) { context in
         
         // Thread 连线（仅在缩小 < 100% 且开始缩进时显示）
         // 规则：
@@ -3008,443 +2898,131 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             context.restoreGState()
         }
         
-        // 虚拟化渲染统计
-        var visibleCount = 0
-        var skippedCount = 0
-        
-        // displayItems 自上而下：日期 Header（独立一行） + record 行（带圆圈）
-        for (displayIndex, item) in displayItems.enumerated() {
-            guard displayIndex < displayBaseMinY.count else { break }
-            let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex]
-            let itemHeight = displayItemHeight(item)
-            let indentX: CGFloat = {
-                if case .record(let recordIndex) = item { return indentWorld(for: recordIndex) }
-                return 0
-            }()
-            let itemRect = CGRect(
-                x: drawingBounds.minX + 12 + indentX,
-                y: itemMinY,
-                width: drawingBounds.width - 24,
-                height: itemHeight
-            )
-            
-            // 提前退出：若当前 item 已完全超出底部，后续 item 都不可见
-            if itemRect.minY > bottomWorld { break }
-            
-            // 虚拟化渲染：只绘制在可见区域内的 item
-            guard itemRect.maxY >= topWorld && itemRect.minY <= bottomWorld else {
-                skippedCount += 1
-                continue
-            }
-            
-            switch item {
-            case .dateHeader(let text):
-                let insetRect = itemRect.insetBy(dx: 12, dy: 4)
-                let paragraphStyle = NSMutableParagraphStyle()
-                paragraphStyle.alignment = .left
-                paragraphStyle.lineBreakMode = .byTruncatingTail
-                let attributes: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.systemFont(ofSize: 13, weight: .semibold),
-                    .foregroundColor: UIColor.secondaryLabel,
-                    .paragraphStyle: paragraphStyle
-                ]
-                (text as NSString).draw(in: insetRect, withAttributes: attributes)
-                visibleCount += 1
-                
-            case .record(let recordIndex):
-                // 如果该项为当前锚定且处于固定状态，或在顶部/底部堆叠集合中，跳过随内容的绘制（稍后以悬浮方式绘制）
-                if (anchoredEdge != .none && anchoredIndex == recordIndex)
-                    || pinnedTopIndices.contains(recordIndex)
-                    || pinnedBottomIndices.contains(recordIndex) {
-                    continue
-                }
-                
-                let record = records[recordIndex]
-                EventEntity.draw(record: record, in: itemRect, context: context)
-                
-                // 在右边绘制绿色圆形（垂直居中）
-                let circleRadius: CGFloat = 12
-                let spacing: CGFloat = 8
-                let greenCenterX = itemRect.maxX - circleRadius - 8  // 距离右边 8px
-                let circleCenterY = itemRect.midY  // 垂直居中
-                let greenCircleRect = CGRect(
-                    x: greenCenterX - circleRadius,
-                    y: circleCenterY - circleRadius,
-                    width: circleRadius * 2,
-                    height: circleRadius * 2
-                )
-                
-                context.setFillColor(UIColor.green.cgColor)
-                context.fillEllipse(in: greenCircleRect)
-                
-                // 红色圆圈（选中）
-                let redCenterX = greenCenterX - (2 * circleRadius + spacing)
-                let redCircleRect = CGRect(
-                    x: redCenterX - circleRadius,
-                    y: circleCenterY - circleRadius,
-                    width: circleRadius * 2,
-                    height: circleRadius * 2
-                )
-                context.setFillColor(UIColor.red.cgColor)
-                context.fillEllipse(in: redCircleRect)
-                
-                // 橙色圆圈（编辑）
-                let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
-                let orangeCircleRect = CGRect(
-                    x: orangeCenterX - circleRadius,
-                    y: circleCenterY - circleRadius,
-                    width: circleRadius * 2,
-                    height: circleRadius * 2
-                )
-                context.setFillColor(UIColor.orange.cgColor)
-                context.fillEllipse(in: orangeCircleRect)
-                
-                // 蓝色圆圈（图片附件）
-                if let attachments = record.attachments, !attachments.isEmpty {
-                    let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
-                    let blueCircleRect = CGRect(
-                        x: blueCenterX - circleRadius,
-                        y: circleCenterY - circleRadius,
-                        width: circleRadius * 2,
-                        height: circleRadius * 2
-                    )
-                    context.setFillColor(UIColor.systemBlue.cgColor)
-                    context.fillEllipse(in: blueCircleRect)
-                    
-                    let count = attachments.count
-                    let countText = "\(count)" as NSString
-                    let fontSize: CGFloat = circleRadius * 1.0
-                    let font = UIFont.systemFont(ofSize: fontSize, weight: .bold)
-                    let attributes: [NSAttributedString.Key: Any] = [
-                        .font: font,
-                        .foregroundColor: UIColor.white
-                    ]
-                    let textSize = countText.size(withAttributes: attributes)
-                    let textRect = CGRect(
-                        x: blueCenterX - textSize.width / 2,
-                        y: circleCenterY - textSize.height / 2,
-                        width: textSize.width,
-                        height: textSize.height
-                    )
-                    countText.draw(in: textRect, withAttributes: attributes)
-                }
-                
-                visibleCount += 1
-            }
-        }
+        // 虚拟化渲染统计（抽离为 CanvasUI world 组件）
+        let stat = EventListCanvasWorldList.drawVisibleItems(
+            context: context,
+            drawingBoundsWorld: drawingBounds,
+            topWorld: topWorld,
+            bottomWorld: bottomWorld,
+            displayItems: displayItems,
+            displayBaseMinY: displayBaseMinY,
+            dateHeaderHeight: dateHeaderHeight,
+            recordDecorStyle: .iOSFull,
+            records: records,
+            indentWorldForRecordIndex: { indentWorld(for: $0) },
+            contentRectForRecordIndex: { idx, b, off in contentRectForRecordIndex(idx, in: b, offset: off) },
+            contentOffsetWorld: contentOffset,
+            anchoredEdgeIsPinned: { idx in anchoredEdge != .none && anchoredIndex == idx },
+            pinnedTopContains: { pinnedTopIndices.contains($0) },
+            pinnedBottomContains: { pinnedBottomIndices.contains($0) }
+        )
+        var visibleCount = stat.visibleCount
+        var skippedCount = stat.skippedCount
 
-        // 顶部堆叠：将多条被选中且离开可见区的行，按抵达顺序在顶部依次悬浮绘制
-        if !pinnedTopIndices.isEmpty {
-            for (stackIdx, idx) in pinnedTopIndices.enumerated() {
-                guard idx >= 0, idx < records.count else { continue }
-                let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: idx, stackOffset: stackIdx)
-                let record = records[idx]
-                EventEntity.draw(record: record, in: pinnedRect, context: context)
+        // 顶部/底部堆叠 + 单锚悬浮绘制（抽离为 CanvasUI world 组件）
+        EventListCanvasWorldList.drawPinnedOverlays(
+            context: context,
+            drawingBoundsWorld: drawingBounds,
+            pinnedTopIndices: pinnedTopIndices,
+            pinnedBottomIndices: pinnedBottomIndices,
+            anchoredIndex: anchoredIndex,
+            anchoredEdgeIsPinned: anchoredEdge != .none,
+            records: records,
+            pinnedDecorStyle: .iOSFull,
+            anchoredDecorStyle: .iOSAnchored,
+            pinnedTopRect: { self.anchoredPinnedRect(in: drawingBounds, recordIndex: $0, stackOffset: $1) },
+            pinnedBottomRect: { self.anchoredPinnedRectBottom(in: drawingBounds, recordIndex: $0, stackOffset: $1) },
+            anchoredRect: { self.anchoredPinnedRect(in: drawingBounds, recordIndex: $0) }
+        )
 
-                // 绿色圆形
-                let circleRadius: CGFloat = 12
-                let spacing: CGFloat = 8
-                let greenCenterX = pinnedRect.maxX - circleRadius - 8
-                let circleCenterY = pinnedRect.midY
-                let greenCircleRect = CGRect(
-                    x: greenCenterX - circleRadius,
-                    y: circleCenterY - circleRadius,
-                    width: circleRadius * 2,
-                    height: circleRadius * 2
-                )
-                context.setFillColor(UIColor.green.cgColor)
-                context.fillEllipse(in: greenCircleRect)
-
-                // 红色圆形
-                let redCenterX = greenCenterX - (2 * circleRadius + spacing)
-                let redCircleRect = CGRect(
-                    x: redCenterX - circleRadius,
-                    y: circleCenterY - circleRadius,
-                    width: circleRadius * 2,
-                    height: circleRadius * 2
-                )
-                context.setFillColor(UIColor.red.cgColor)
-                context.fillEllipse(in: redCircleRect)
-                
-                // 橙色圆形
-                let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
-                let orangeCircleRect = CGRect(
-                    x: orangeCenterX - circleRadius,
-                    y: circleCenterY - circleRadius,
-                    width: circleRadius * 2,
-                    height: circleRadius * 2
-                )
-                context.setFillColor(UIColor.orange.cgColor)
-                context.fillEllipse(in: orangeCircleRect)
-                
-                // 蓝色圆形（附件）
-                if let attachments = record.attachments, !attachments.isEmpty {
-                    let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
-                    let blueCircleRect = CGRect(
-                        x: blueCenterX - circleRadius,
-                        y: circleCenterY - circleRadius,
-                        width: circleRadius * 2,
-                        height: circleRadius * 2
-                    )
-                    context.setFillColor(UIColor.systemBlue.cgColor)
-                    context.fillEllipse(in: blueCircleRect)
-                    
-                    let count = attachments.count
-                    let countText = "\(count)" as NSString
-                    let fontSize: CGFloat = circleRadius * 1.0
-                    let font = UIFont.systemFont(ofSize: fontSize, weight: .bold)
-                    let attributes: [NSAttributedString.Key: Any] = [
-                        .font: font,
-                        .foregroundColor: UIColor.white
-                    ]
-                    let textSize = countText.size(withAttributes: attributes)
-                    let textRect = CGRect(
-                        x: blueCenterX - textSize.width / 2,
-                        y: circleCenterY - textSize.height / 2,
-                        width: textSize.width,
-                        height: textSize.height
-                    )
-                    countText.draw(in: textRect, withAttributes: attributes)
-                }
-            }
-        }
-
-        // 底部堆叠：将多条被选中且离开可见区的行，按抵达顺序在底部自下而上悬浮绘制
-        if !pinnedBottomIndices.isEmpty {
-            for (stackIdx, idx) in pinnedBottomIndices.enumerated() {
-                guard idx >= 0, idx < records.count else { continue }
-                let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: idx, stackOffset: stackIdx)
-                let record = records[idx]
-                EventEntity.draw(record: record, in: pinnedRect, context: context)
-
-                // 绿色圆形
-                let circleRadius: CGFloat = 12
-                let spacing: CGFloat = 8
-                let greenCenterX = pinnedRect.maxX - circleRadius - 8
-                let circleCenterY = pinnedRect.midY
-                let greenCircleRect = CGRect(
-                    x: greenCenterX - circleRadius,
-                    y: circleCenterY - circleRadius,
-                    width: circleRadius * 2,
-                    height: circleRadius * 2
-                )
-                context.setFillColor(UIColor.green.cgColor)
-                context.fillEllipse(in: greenCircleRect)
-
-                // 红色圆形
-                let redCenterX = greenCenterX - (2 * circleRadius + spacing)
-                let redCircleRect = CGRect(
-                    x: redCenterX - circleRadius,
-                    y: circleCenterY - circleRadius,
-                    width: circleRadius * 2,
-                    height: circleRadius * 2
-                )
-                context.setFillColor(UIColor.red.cgColor)
-                context.fillEllipse(in: redCircleRect)
-                
-                // 橙色圆形
-                let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
-                let orangeCircleRect = CGRect(
-                    x: orangeCenterX - circleRadius,
-                    y: circleCenterY - circleRadius,
-                    width: circleRadius * 2,
-                    height: circleRadius * 2
-                )
-                context.setFillColor(UIColor.orange.cgColor)
-                context.fillEllipse(in: orangeCircleRect)
-                
-                // 蓝色圆形
-                if let attachments = record.attachments, !attachments.isEmpty {
-                    let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
-                    let blueCircleRect = CGRect(
-                        x: blueCenterX - circleRadius,
-                        y: circleCenterY - circleRadius,
-                        width: circleRadius * 2,
-                        height: circleRadius * 2
-                    )
-                    context.setFillColor(UIColor.systemBlue.cgColor)
-                    context.fillEllipse(in: blueCircleRect)
-                    
-                    let count = attachments.count
-                    let countText = "\(count)" as NSString
-                    let fontSize: CGFloat = circleRadius * 1.0
-                    let font = UIFont.systemFont(ofSize: fontSize, weight: .bold)
-                    let attributes: [NSAttributedString.Key: Any] = [
-                        .font: font,
-                        .foregroundColor: UIColor.white
-                    ]
-                    let textSize = countText.size(withAttributes: attributes)
-                    let textRect = CGRect(
-                        x: blueCenterX - textSize.width / 2,
-                        y: circleCenterY - textSize.height / 2,
-                        width: textSize.width,
-                        height: textSize.height
-                    )
-                    countText.draw(in: textRect, withAttributes: attributes)
-                }
-            }
-        }
-
-        // 若存在单锚并需要固定，悬浮绘制该行（与顶部堆叠不重复）
-        if let aIndex = anchoredIndex, anchoredEdge != .none, aIndex >= 0, aIndex < records.count, !pinnedTopIndices.contains(aIndex), !pinnedBottomIndices.contains(aIndex) {
-            let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
-            let record = records[aIndex]
-            EventEntity.draw(record: record, in: pinnedRect, context: context)
-
-            // 绿色圆形（与普通项一致）
-            let circleRadius: CGFloat = 12
-            let circleCenterX = pinnedRect.maxX - circleRadius - 8
-            let circleCenterY = pinnedRect.midY
-            let circleRect = CGRect(
-                x: circleCenterX - circleRadius,
-                y: circleCenterY - circleRadius,
-                width: circleRadius * 2,
-                height: circleRadius * 2
-            )
-            context.setFillColor(UIColor.green.cgColor)
-            context.fillEllipse(in: circleRect)
-
-            // 红色圆形（与普通项一致，位于绿圈左侧）
-            let spacing: CGFloat = 8
-            let redCenterX = circleCenterX - (2 * circleRadius + spacing)
-            let redCircleRect = CGRect(
-                x: redCenterX - circleRadius,
-                y: circleCenterY - circleRadius,
-                width: circleRadius * 2,
-                height: circleRadius * 2
-            )
-            context.setFillColor(UIColor.red.cgColor)
-            context.fillEllipse(in: redCircleRect)
-            
-            // 如果有图片附件，在红色圆形左侧绘制蓝色圆形
-            if let attachments = record.attachments, !attachments.isEmpty {
-                let blueCenterX = redCenterX - (2 * circleRadius + spacing)
-                let blueCircleRect = CGRect(
-                    x: blueCenterX - circleRadius,
-                    y: circleCenterY - circleRadius,
-                    width: circleRadius * 2,
-                    height: circleRadius * 2
-                )
-                context.setFillColor(UIColor.systemBlue.cgColor)
-                context.fillEllipse(in: blueCircleRect)
-                
-                // 在蓝色圆圈中显示图片数量
-                let count = attachments.count
-                let countText = "\(count)" as NSString
-                let fontSize: CGFloat = circleRadius * 1.0
-                let font = UIFont.systemFont(ofSize: fontSize, weight: .bold)
-                let attributes: [NSAttributedString.Key: Any] = [
-                    .font: font,
-                    .foregroundColor: UIColor.white
-                ]
-                let textSize = countText.size(withAttributes: attributes)
-                let textRect = CGRect(
-                    x: blueCenterX - textSize.width / 2,
-                    y: circleCenterY - textSize.height / 2,
-                    width: textSize.width,
-                    height: textSize.height
-                )
-                countText.draw(in: textRect, withAttributes: attributes)
-            }
-        }
+        // overlay rect 统一计算（避免在多个高亮块中重复 pinned/anchored 分支）
+        let overlayPinnedTopRect: (Int, Int) -> CGRect = { self.anchoredPinnedRect(in: drawingBounds, recordIndex: $0, stackOffset: $1) }
+        let overlayPinnedBottomRect: (Int, Int) -> CGRect = { self.anchoredPinnedRectBottom(in: drawingBounds, recordIndex: $0, stackOffset: $1) }
+        let overlayAnchoredRect: (Int) -> CGRect = { self.anchoredPinnedRect(in: drawingBounds, recordIndex: $0) }
+        let overlayScrollingRect: (Int) -> CGRect? = { self.contentRectForRecordIndex($0, in: drawingBounds, offset: self.contentOffset) }
 
         // 绘制圆圈连线，显示锁定触摸与圆圈的关联（仅绿色圆圈拖拽时）
         if !circleLineStates.isEmpty {
-            context.saveGState()
-            context.setLineWidth(2)
-            context.setLineDash(phase: 0, lengths: [4, 3])
-            context.setStrokeColor(UIColor.systemGreen.withAlphaComponent(0.7).cgColor)
-            for state in circleLineStates.values {
-                guard let srcIndex = resolveIndex(state.circleRecordUUID) else { continue }
-                guard let circleCenter = circleCenter(for: srcIndex, in: drawingBounds) else { continue }
-                context.beginPath()
-                context.move(to: circleCenter)
-                context.addLine(to: state.touchPoint)
-                context.strokePath()
-            }
-            context.setLineDash(phase: 0, lengths: [])
-            context.restoreGState()
+            let dragStates: [(circleRecordUUID: String, touchPoint: CGPoint)] = circleLineStates.values.map { ($0.circleRecordUUID, $0.touchPoint) }
+            let segments = EventListCanvasWorldList.circleDragSegments(
+                states: dragStates,
+                resolveIndex: { resolveIndex($0) },
+                circleCenter: { circleCenter(for: $0, in: drawingBounds) }
+            )
+            EventListCanvasWorldList.strokeDashedSegments(
+                context: context,
+                segments: segments,
+                strokeColor: UIColor.systemGreen.withAlphaComponent(0.7).cgColor,
+                lineWidth: 2,
+                dash: [4, 3]
+            )
         }
 
         // 高亮A：绿色圆圈拖拽时，触点进入的行用浅红色覆盖
         if !circleLineStates.isEmpty {
-            var highlightIndices = Set<Int>()
-            for state in circleLineStates.values {
-                guard let srcIndex = resolveIndex(state.circleRecordUUID) else { continue }
-                if let idx = indexAt(worldPoint: state.touchPoint), idx >= 0, idx < records.count, idx != srcIndex {
-                    highlightIndices.insert(idx)
-                }
-            }
+            let dragStates: [(circleRecordUUID: String, touchPoint: CGPoint)] = circleLineStates.values.map { ($0.circleRecordUUID, $0.touchPoint) }
+            var highlightIndices = EventListCanvasWorldList.circleDragHighlightIndices(
+                states: dragStates,
+                resolveIndex: { resolveIndex($0) },
+                indexAtWorldPoint: { indexAt(worldPoint: $0) }
+            )
+            // 与旧逻辑一致：只高亮有效范围内的 idx
+            highlightIndices = Set(highlightIndices.filter { $0 >= 0 && $0 < records.count })
             if !highlightIndices.isEmpty {
-                context.saveGState()
                 let overlayColor = UIColor.systemRed.withAlphaComponent(0.15).cgColor
-                for idx in highlightIndices {
-                    let rectToHighlight: CGRect
-                    if let stackPos = pinnedTopIndices.firstIndex(of: idx) {
-                        rectToHighlight = anchoredPinnedRect(in: drawingBounds, recordIndex: idx, stackOffset: stackPos)
-                    } else if let stackPosB = pinnedBottomIndices.firstIndex(of: idx) {
-                        rectToHighlight = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: idx, stackOffset: stackPosB)
-                    } else if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
-                        rectToHighlight = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
-                    } else {
-                        rectToHighlight = contentRectForRecordIndex(idx, in: drawingBounds, offset: contentOffset)
-                            ?? CGRect(x: drawingBounds.minX + 12, y: drawingBounds.minY, width: drawingBounds.width - 24, height: EventEntity.itemHeight)
-                    }
-                    context.setFillColor(overlayColor)
-                    context.fill(rectToHighlight)
-                }
-                context.restoreGState()
+                let rects = EventListCanvasWorldList.rectsForRecordIndices(
+                    highlightIndices,
+                    drawingBoundsWorld: drawingBounds,
+                    pinnedTopIndices: pinnedTopIndices,
+                    pinnedBottomIndices: pinnedBottomIndices,
+                    anchoredIndex: anchoredIndex,
+                    anchoredEdgeIsPinned: anchoredEdge != .none,
+                    pinnedTopRect: overlayPinnedTopRect,
+                    pinnedBottomRect: overlayPinnedBottomRect,
+                    anchoredRect: overlayAnchoredRect,
+                    scrollingRect: overlayScrollingRect
+                )
+                EventListCanvasWorldList.fillOverlayRects(context: context, rects: rects, color: overlayColor)
             }
         }
 
         // 蓝色高亮：红圈“被选中状态”的行（连线过程中也显示，多选）
         if !selectedIndices.isEmpty {
-            context.saveGState()
             let overlayColor = UIColor.systemBlue.withAlphaComponent(0.15).cgColor
-            for idx in selectedIndices {
-                guard idx >= 0, idx < records.count else { continue }
-                let rectToHighlight: CGRect
-                if let stackPos = pinnedTopIndices.firstIndex(of: idx) {
-                    rectToHighlight = anchoredPinnedRect(in: drawingBounds, recordIndex: idx, stackOffset: stackPos)
-                } else if let stackPosB = pinnedBottomIndices.firstIndex(of: idx) {
-                    rectToHighlight = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: idx, stackOffset: stackPosB)
-                } else if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
-                    rectToHighlight = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
-                } else {
-                    rectToHighlight = contentRectForRecordIndex(idx, in: drawingBounds, offset: contentOffset)
-                        ?? CGRect(x: drawingBounds.minX + 12, y: drawingBounds.minY, width: drawingBounds.width - 24, height: EventEntity.itemHeight)
-                }
-                context.setFillColor(overlayColor)
-                context.fill(rectToHighlight)
-            }
-            context.restoreGState()
+            let safeSelected = selectedIndices.filter { $0 >= 0 && $0 < records.count }
+            let rects = EventListCanvasWorldList.rectsForRecordIndices(
+                safeSelected,
+                drawingBoundsWorld: drawingBounds,
+                pinnedTopIndices: pinnedTopIndices,
+                pinnedBottomIndices: pinnedBottomIndices,
+                anchoredIndex: anchoredIndex,
+                anchoredEdgeIsPinned: anchoredEdge != .none,
+                pinnedTopRect: overlayPinnedTopRect,
+                pinnedBottomRect: overlayPinnedBottomRect,
+                anchoredRect: overlayAnchoredRect,
+                scrollingRect: overlayScrollingRect
+            )
+            EventListCanvasWorldList.fillOverlayRects(context: context, rects: rects, color: overlayColor)
         }
         
         // 黄色高亮：连线状态下，源行使用黄色覆盖以示区分（置于蓝色之上以强调连线）
         if let ls = linkingState, let idx = resolveIndex(ls.sourceUUID), idx >= 0, idx < records.count {
-            context.saveGState()
             let overlayColor = UIColor.systemYellow.withAlphaComponent(0.18).cgColor
-            let rectToHighlight: CGRect
-            if let stackPos = pinnedTopIndices.firstIndex(of: idx) {
-                rectToHighlight = anchoredPinnedRect(in: drawingBounds, recordIndex: idx, stackOffset: stackPos)
-            } else if let stackPosB = pinnedBottomIndices.firstIndex(of: idx) {
-                rectToHighlight = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: idx, stackOffset: stackPosB)
-            } else if let aIndex = anchoredIndex, aIndex == idx, anchoredEdge != .none {
-                rectToHighlight = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
-            } else {
-                rectToHighlight = contentRectForRecordIndex(idx, in: drawingBounds, offset: contentOffset)
-                    ?? CGRect(x: drawingBounds.minX + 12, y: drawingBounds.minY, width: drawingBounds.width - 24, height: EventEntity.itemHeight)
-            }
-            context.setFillColor(overlayColor)
-            context.fill(rectToHighlight)
-            context.restoreGState()
+            let rectToHighlight = EventListCanvasWorldList.rectForRecordIndex(
+                idx,
+                drawingBoundsWorld: drawingBounds,
+                pinnedTopIndices: pinnedTopIndices,
+                pinnedBottomIndices: pinnedBottomIndices,
+                anchoredIndex: anchoredIndex,
+                anchoredEdgeIsPinned: anchoredEdge != .none,
+                pinnedTopRect: overlayPinnedTopRect,
+                pinnedBottomRect: overlayPinnedBottomRect,
+                anchoredRect: overlayAnchoredRect,
+                scrollingRect: overlayScrollingRect
+            )
+            EventListCanvasWorldList.fillOverlayRects(context: context, rects: [rectToHighlight], color: overlayColor)
         }
-        
-        // 退出世界坐标变换（保留裁剪）
-        context.restoreGState()
-
-        // 恢复上下文状态（结束列表视口裁剪/平移）
-        context.restoreGState()
+        } // end canvasWithWorldContext(world-space)
         
         // HUD（屏幕坐标，不随缩放/滚动；包含 dropdown overlay，应绘制在列表之上）
         drawHUDScreenSpace(context: context)
@@ -3582,9 +3160,10 @@ class EventListDrawViewMac: NSView {
     private var contentOffsetX: CGFloat = 0
     var onCameraChanged: ((EventListCamera) -> Void)? = nil
     
-    // MARK: - HUD (macOS, screen-space) - TopBar “栏目”
-    private var hudBar: EventListHudBar = .init()
-    fileprivate var isHudDropdownOpen: Bool { hudBar.isDropdownOpen }
+    // MARK: - HUD (macOS, screen-space) - TopBar “栏目” (CanvasUI 方案A)
+    private let canvasHudID: CanvasUIID = CanvasUIID(raw: "eventlist.hud")
+    private var canvasHudRuntime: CanvasUIRuntime = CanvasUIRuntime()
+    fileprivate var isHudDropdownOpen: Bool { canvasHudIsDropdownOpen() }
     
     /// 顶部栏目在屏幕坐标中的“基准尺寸”（用于分区：栏目独占区域 + 列表视口从栏目底边开始）
     private let hudBarSize: CGSize = CGSize(width: 520, height: 40)
@@ -3593,6 +3172,64 @@ class EventListDrawViewMac: NSView {
     /// - macOS 本 view 为 flipped 坐标系，顶部从 y=0 开始向下增加，与 iOS 一致
     private func listViewportTopYScreen() -> CGFloat {
         8 + hudBarSize.height
+    }
+
+    private func canvasHudIsDropdownOpen() -> Bool {
+        let st = canvasHudRuntime.getState(canvasHudID, EventListCanvasHud.State.self) { .init() }
+        return st.dropdown != .none
+    }
+
+    private func canvasHudEnv() -> CanvasUIEnv {
+        CanvasUIEnv(bounds: bounds, safeInsets: .zero)
+    }
+
+    private func makeCanvasHud(onAction: @escaping (EventListCanvasHud.Action) -> Void) -> EventListCanvasHud {
+        EventListCanvasHud(
+            id: canvasHudID,
+            model: .init(
+                barSize: hudBarSize,
+                align: .center,
+                useRoundedCorners: false,
+                zoomScale: zoomScale,
+                threads: threads,
+                selectedThreadUUID: selectedThreadUUID,
+                selectedRecordType: selectedRecordType,
+                isLoading: isLoading
+            ),
+            onAction: onAction
+        )
+    }
+
+    private func handleCanvasHudAction(_ action: EventListCanvasHud.Action) {
+        switch action {
+        case .none:
+            break
+        case .reset:
+            setCameraFromExternal(.default, animated: false)
+        case .refresh:
+            if !isLoading { onRefreshRequested?() }
+        case .toggleThreadDropdown, .toggleTypeDropdown, .closeDropdown, .threadPageUp, .threadPageDown:
+            break
+        case .selectThread(let uuid):
+            selectedThreadUUID = uuid
+            onFilterChanged?(selectedThreadUUID, selectedRecordType)
+        case .selectType(let t):
+            selectedRecordType = t
+            onFilterChanged?(selectedThreadUUID, selectedRecordType)
+        }
+        needsDisplay = true
+    }
+
+    @discardableResult
+    private func dispatchCanvasHudPointer(
+        phase: CanvasPointerPhase,
+        location: CGPoint,
+        delta: CGPoint = .zero
+    ) -> Bool {
+        let env = canvasHudEnv()
+        let element = makeCanvasHud(onAction: { [weak self] action in self?.handleCanvasHudAction(action) })
+        let frame = element.layout(env: env, rt: canvasHudRuntime)
+        return element.handle(CanvasPointerEvent(id: 0, phase: phase, location: location, delta: delta, flags: 0), frame: frame, env: env, rt: canvasHudRuntime)
     }
     
     var selectedThreadUUID: String? = nil { didSet { needsDisplay = true } }
@@ -3604,36 +3241,15 @@ class EventListDrawViewMac: NSView {
     /// 刷新中：用于 HUD 按钮禁用态展示
     var isLoading: Bool = false { didSet { needsDisplay = true } }
     
-    // MARK: - HUD press state (macOS)
-    private var hudPressedBeginHit: EventListHudBar.Hit? = nil
-    private var hudPressedHit: EventListHudBar.Hit? = nil
-    
-    // MARK: - HUD horizontal scroll (macOS)
-    private var hudContentScrollX: CGFloat = 0
-    private var hudIsScrollingX: Bool = false
-    private var hudScrollBeginPoint: CGPoint = .zero
-    private var hudScrollBeginContentX: CGFloat = 0
-    private var lastHudScrollLogX: CGFloat = 0
+    // MARK: - HUD press/scroll state
+    // 已迁移到 CanvasUIRuntime 的 retained state（EventListCanvasHud.State）
     
     private func drawHUDScreenSpace(context: CGContext) {
-        let input = EventListHudBar.Input(
-            bounds: bounds,
-            safeInsets: .zero,
-            topFrozenBottomY: 0,
-            barSize: hudBarSize,
-            align: .center,
-            overflow: .scaleDown,
-            enableScaleDown: false,
-            contentScrollX: hudContentScrollX,
-            useRoundedCorners: false,
-            isLoading: isLoading,
-            pressedHit: hudPressedHit,
-            zoomScale: zoomScale,
-            threads: threads,
-            selectedThreadUUID: selectedThreadUUID,
-            selectedRecordType: selectedRecordType
-        )
-        hudBar.draw(context: context, input: input)
+        canvasHudRuntime.beginFrame()
+        let env = canvasHudEnv()
+        let element = makeCanvasHud(onAction: { [weak self] action in self?.handleCanvasHudAction(action) })
+        let barFrame = element.layout(env: env, rt: canvasHudRuntime)
+        element.draw(ctx: CanvasUIRenderContext(cg: context, env: env), frame: barFrame, rt: canvasHudRuntime)
     }
 
     // MARK: - Horizontal bounce / pan (macOS)
@@ -3706,9 +3322,7 @@ class EventListDrawViewMac: NSView {
     }
 
     private func screenToWorld(_ p: CGPoint) -> CGPoint {
-        let s = max(zoomScale, 0.0001)
-        let localY = p.y - listViewportTopYScreen()
-        return CGPoint(x: contentOffsetX + p.x / s, y: contentOffset + localY / s)
+        worldTransformForCurrentViewport().screenToWorld(p)
     }
 
     private func clampOffsetsToBounds() {
@@ -3876,18 +3490,49 @@ class EventListDrawViewMac: NSView {
 
     var records: [Record] = [] {
         didSet {
+            // records 更新（筛选/刷新/插删）后：重建 uuid->index 映射，并收敛交互状态（根治 index 过期）
+            var tmpIndexByUUID: [String: Int] = [:]
+            tmpIndexByUUID.reserveCapacity(records.count)
+            for (i, r) in records.enumerated() {
+                if tmpIndexByUUID[r.uuid] == nil {
+                    tmpIndexByUUID[r.uuid] = i
+                } else {
+                    Debugger.error("🧨 duplicateRecordUUID(macOS) | uuid=\(r.uuid) firstIndex=\(tmpIndexByUUID[r.uuid] ?? -1) dupIndex=\(i)")
+                }
+            }
+            recordIndexByUUID = tmpIndexByUUID
+            let currentUUIDs = Set(recordIndexByUUID.keys)
+
+            // 收敛：selected/pinned/anchored/anchorStack 只保留仍存在于当前 records 的 uuid
+            selectedRecordUUIDs = selectedRecordUUIDs.intersection(currentUUIDs)
+            pinnedTopRecordUUIDs = pinnedTopRecordUUIDs.filter { currentUUIDs.contains($0) }
+            pinnedBottomRecordUUIDs = pinnedBottomRecordUUIDs.filter { currentUUIDs.contains($0) }
+            anchorStack = anchorStack.filter { currentUUIDs.contains($0.uuid) }
+
+            if let a = anchoredRecordUUID, !currentUUIDs.contains(a) {
+                anchoredRecordUUID = nil
+                anchoredEdge = .none
+            }
+            if let ls = linkingState, !currentUUIDs.contains(ls.sourceUUID) {
+                linkingState = nil
+            }
+            if !circleLineStates.isEmpty {
+                circleLineStates = circleLineStates.filter { currentUUIDs.contains($0.value.circleRecordUUID) }
+            }
+
             rebuildDisplayModel()
+            // displayModel rebuild 后再刷新 pinned 集合（依赖 recordIndexToDisplayIndex/contentRect）
+            pinnedTopRecordUUIDs = computePinnedTopCandidates()
+            pinnedBottomRecordUUIDs = computePinnedBottomCandidates()
             rebuildThreadLevelsCache()
             rebuildRecordLevelsCache()
             updateContentSize()
+            needsDisplay = true
         }
     }
 
     // MARK: - Date header rows (display model)
-    private enum DisplayItem {
-        case dateHeader(String)   // yyyy-MM-dd
-        case record(Int)          // records 原始索引
-    }
+    private typealias DisplayItem = EventListDisplayItem
     
     private let dateHeaderHeight: CGFloat = 24
     private var displayItems: [DisplayItem] = []
@@ -4072,6 +3717,609 @@ class EventListDrawViewMac: NSView {
         let maxY = displayBaseMinY[idx] + displayItemHeight(displayItems[idx])
         return (contentY <= maxY) ? idx : nil
     }
+
+    // MARK: - Anchor Stack Helpers (macOS)
+    private func pushSelected(_ uuid: String) {
+        anchorStack.append(AnchorLayer(type: .selected, uuid: uuid))
+        updateAnchoringFromStack(reason: "选中入栈(多选)")
+    }
+    private func popSelected(_ uuid: String) {
+        let before = anchorStack
+        anchorStack.removeAll { $0.type == .selected && $0.uuid == uuid }
+        if before.count != anchorStack.count {
+            logAnchorStack(tag: "选中出栈(多选)")
+            updateAnchoringFromStack(reason: "选中出栈(多选)")
+        }
+    }
+    private func pushLinking(_ uuid: String) {
+        anchorStack.append(AnchorLayer(type: .linking, uuid: uuid))
+        updateAnchoringFromStack(reason: "连线入栈")
+    }
+    private func popLinking(_ uuid: String) {
+        let before = anchorStack
+        if let lastIdx = anchorStack.lastIndex(where: { $0.type == .linking && $0.uuid == uuid }) {
+            anchorStack.remove(at: lastIdx)
+        }
+        if before.count != anchorStack.count {
+            logAnchorStack(tag: "连线出栈")
+            updateAnchoringFromStack(reason: "连线出栈")
+        }
+    }
+    private func logAnchorStack(tag: String) {
+        if anchorStack.isEmpty {
+            Debugger.log("🧱 [锚定栈](macOS) \(tag): <empty>")
+            return
+        }
+        let items = anchorStack.enumerated().map { (i, layer) -> String in
+            let t = (layer.type == .linking) ? "linking" : "selected"
+            return "#\(i): (\(t), uuid=\(String(layer.uuid.prefix(8)))…)"
+        }.joined(separator: " | ")
+        Debugger.log("🧱 [锚定栈](macOS) \(tag): \(items)")
+    }
+
+    private func updateAnchoringFromStack(reason: String) {
+        let prevUUID = anchoredRecordUUID
+        let prevEdge = anchoredEdge
+
+        // 根据栈从底到顶去重提取索引，最后一个为最高优先级
+        var orderedByPriority: [String] = []
+        for layer in anchorStack {
+            if !orderedByPriority.contains(layer.uuid) {
+                orderedByPriority.append(layer.uuid)
+            }
+        }
+        if let topUUID = orderedByPriority.last {
+            anchoredRecordUUID = topUUID
+            if prevUUID == topUUID {
+                anchoredEdge = prevEdge
+                Debugger.log("📌 锚定保持(macOS) uuid=\(String(topUUID.prefix(8)))… edge=\(anchoredEdge == .none ? "none" : (anchoredEdge == .top ? "top" : "bottom")) 原因: \(reason)")
+            } else {
+                anchoredEdge = .none
+                Debugger.log("📌 锚定切换(macOS) uuid=\(String(topUUID.prefix(8)))… edge=none 原因: \(reason)")
+            }
+        } else {
+            anchoredRecordUUID = nil
+            anchoredEdge = .none
+            Debugger.log("📌 锚定清除(macOS) (栈空) 原因: \(reason)")
+        }
+
+        pinnedTopRecordUUIDs = computePinnedTopCandidates()
+        pinnedBottomRecordUUIDs = computePinnedBottomCandidates()
+        needsDisplay = true
+    }
+
+    /// 方案A：列表视口的屏幕 y=0 已对应“顶部栏目外框底边”，因此这里不再叠加栏目高度/间距
+    private func topPinnedBaseYWorld(offset: CGFloat) -> CGFloat { offset }
+
+    /// 计算应当堆叠在顶部的 uuid（多选，按到达顺序 + 动态边界）
+    private func computePinnedTopCandidates() -> [String] {
+        guard !selectedRecordUUIDs.isEmpty else { return [] }
+        let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: viewportScreenSize().height)
+        let topY = topPinnedBaseYWorld(offset: contentOffset)
+        let stride = EventEntity.itemHeight + EventEntity.itemSpacing
+
+        let candidates: [(uuid: String, idx: Int, minY: CGFloat)] = selectedRecordUUIDs.compactMap { uuid in
+            guard let idx = resolveIndex(uuid) else { return nil }
+            guard let rect = contentRectForRecordIndex(idx, in: drawingBounds, offset: contentOffset) else { return nil }
+            return (uuid: uuid, idx: idx, minY: rect.minY)
+        }.sorted { lhs, rhs in
+            if lhs.minY == rhs.minY { return lhs.idx < rhs.idx }
+            return lhs.minY < rhs.minY
+        }
+        if candidates.isEmpty { return [] }
+
+        var result: [String] = []
+        for c in candidates {
+            let dynamicThreshold = topY + CGFloat(result.count) * stride
+            if c.minY <= dynamicThreshold { result.append(c.uuid) }
+        }
+        return result
+    }
+
+    /// 计算应当堆叠在底部的 uuid（多选，按到达顺序 + 动态边界）
+    private func computePinnedBottomCandidates() -> [String] {
+        guard !selectedRecordUUIDs.isEmpty else { return [] }
+        let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: viewportScreenSize().height)
+        let bottomY = contentOffset + viewportWorldSize().height - edgePadding
+        let stride = EventEntity.itemHeight + EventEntity.itemSpacing
+
+        let candidates: [(uuid: String, idx: Int, maxY: CGFloat)] = selectedRecordUUIDs.compactMap { uuid in
+            guard let idx = resolveIndex(uuid) else { return nil }
+            guard let rect = contentRectForRecordIndex(idx, in: drawingBounds, offset: contentOffset) else { return nil }
+            return (uuid: uuid, idx: idx, maxY: rect.maxY)
+        }.sorted { lhs, rhs in
+            if lhs.maxY == rhs.maxY { return lhs.idx > rhs.idx }
+            return lhs.maxY > rhs.maxY
+        }
+        if candidates.isEmpty { return [] }
+
+        var result: [String] = []
+        for c in candidates {
+            let dynamicThreshold = bottomY - CGFloat(result.count) * stride
+            if c.maxY >= dynamicThreshold { result.append(c.uuid) }
+        }
+        return result
+    }
+
+    // MARK: - Anchored pinned rects (macOS)
+    private func anchoredPinnedRect(in drawingBounds: CGRect, recordIndex: Int) -> CGRect {
+        let viewportHWorld = viewportWorldSize().height
+        let pinnedMinY: CGFloat
+        switch anchoredEdge {
+        case .top:
+            if !pinnedTopRecordUUIDs.isEmpty {
+                pinnedMinY = topPinnedBaseYWorld(offset: contentOffset)
+                    + CGFloat(pinnedTopRecordUUIDs.count) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+            } else {
+                pinnedMinY = topPinnedBaseYWorld(offset: contentOffset)
+            }
+        case .bottom:
+            pinnedMinY = contentOffset + viewportHWorld - edgePadding - EventEntity.itemHeight
+                - CGFloat(pinnedBottomRecordUUIDs.count) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+        case .none:
+            pinnedMinY = topPinnedBaseYWorld(offset: contentOffset)
+        }
+        let dx = indentWorld(for: recordIndex)
+        return CGRect(x: drawingBounds.minX + 12 + dx, y: pinnedMinY, width: drawingBounds.width - 24, height: EventEntity.itemHeight)
+    }
+
+    private func anchoredPinnedRect(in drawingBounds: CGRect, recordIndex: Int, stackOffset: Int) -> CGRect {
+        let pinnedMinY = topPinnedBaseYWorld(offset: contentOffset)
+            + CGFloat(stackOffset) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+        let dx = indentWorld(for: recordIndex)
+        return CGRect(x: drawingBounds.minX + 12 + dx, y: pinnedMinY, width: drawingBounds.width - 24, height: EventEntity.itemHeight)
+    }
+
+    private func anchoredPinnedRectBottom(in drawingBounds: CGRect, recordIndex: Int, stackOffset: Int) -> CGRect {
+        let viewportHWorld = viewportWorldSize().height
+        let pinnedMinY = contentOffset + viewportHWorld - edgePadding - EventEntity.itemHeight
+            - CGFloat(stackOffset) * (EventEntity.itemHeight + EventEntity.itemSpacing)
+        let dx = indentWorld(for: recordIndex)
+        return CGRect(x: drawingBounds.minX + 12 + dx, y: pinnedMinY, width: drawingBounds.width - 24, height: EventEntity.itemHeight)
+    }
+
+    // MARK: - Circle line state (macOS)
+    private func createLineState(pointerId: Int, circleRecordUUID: String, pointScreen: CGPoint) {
+        circleLineStates[pointerId] = CircleLineState(circleRecordUUID: circleRecordUUID, touchPoint: screenToWorld(pointScreen), lastHapticTargetUUID: nil)
+        needsDisplay = true
+    }
+
+    private func updateLineState(pointerId: Int, pointScreen: CGPoint) {
+        guard var state = circleLineStates[pointerId] else { return }
+        state.touchPoint = screenToWorld(pointScreen)
+
+        // 检测是否进入了某一行的绿色圆圈区域（不包含源行）
+        if let enteredIndex = circleIndexAt(worldPoint: state.touchPoint),
+           let enteredUUID = uuidForIndex(enteredIndex),
+           enteredUUID != state.circleRecordUUID {
+            if state.lastHapticTargetUUID != enteredUUID {
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                state.lastHapticTargetUUID = enteredUUID
+                Debugger.log("📳 触感反馈(macOS)：进入圆圈 uuid=\(String(enteredUUID.prefix(8)))…")
+            }
+        } else {
+            state.lastHapticTargetUUID = nil
+        }
+
+        circleLineStates[pointerId] = state
+        needsDisplay = true
+    }
+
+    private func removeLineState(pointerId: Int) {
+        guard circleLineStates.removeValue(forKey: pointerId) != nil else { return }
+        needsDisplay = true
+    }
+
+    // MARK: - Hit tests (macOS) - Parity with iOS
+    private func indexAt(worldPoint: CGPoint) -> Int? {
+        let drawingWidth = customWidth ?? bounds.width
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: viewportScreenSize().height)
+
+        // 顶部堆叠命中优先
+        if !pinnedTopRecordUUIDs.isEmpty {
+            for (stackIdx, uuid) in pinnedTopRecordUUIDs.enumerated() {
+                guard let idx = resolveIndex(uuid) else { continue }
+                let itemRect = anchoredPinnedRect(in: drawingBounds, recordIndex: idx, stackOffset: stackIdx)
+                if itemRect.contains(worldPoint) { return idx }
+            }
+        }
+        // 底部堆叠命中
+        if !pinnedBottomRecordUUIDs.isEmpty {
+            for (stackIdx, uuid) in pinnedBottomRecordUUIDs.enumerated() {
+                guard let idx = resolveIndex(uuid) else { continue }
+                let itemRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: idx, stackOffset: stackIdx)
+                if itemRect.contains(worldPoint) { return idx }
+            }
+        }
+
+        let contentY = worldPoint.y - drawingBounds.minY
+        guard let displayIndex = displayIndexAtContentY(contentY),
+              displayIndex < displayItems.count else { return nil }
+        if case .record(let recordIndex) = displayItems[displayIndex] {
+            return recordIndex
+        }
+        return nil
+    }
+
+    private func circleCenter(for index: Int, in drawingBounds: CGRect) -> CGPoint? {
+        guard index >= 0 && index < records.count else { return nil }
+        guard let u = uuidForIndex(index) else { return nil }
+        let circleRadius: CGFloat = 12
+        if let stackPos = pinnedTopRecordUUIDs.firstIndex(of: u) {
+            let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: index, stackOffset: stackPos)
+            return CGPoint(x: pinnedRect.maxX - circleRadius - 8, y: pinnedRect.midY)
+        }
+        if let stackPosB = pinnedBottomRecordUUIDs.firstIndex(of: u) {
+            let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: index, stackOffset: stackPosB)
+            return CGPoint(x: pinnedRect.maxX - circleRadius - 8, y: pinnedRect.midY)
+        }
+        if anchoredRecordUUID == u, anchoredEdge != .none {
+            let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: index)
+            return CGPoint(x: pinnedRect.maxX - circleRadius - 8, y: pinnedRect.midY)
+        }
+        guard let rect = contentRectForRecordIndex(index, in: drawingBounds, offset: contentOffset) else { return nil }
+        return CGPoint(x: rect.maxX - circleRadius - 8, y: rect.midY)
+    }
+
+    private func circleIndexAt(worldPoint: CGPoint) -> Int? {
+        let drawingWidth = customWidth ?? bounds.width
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: viewportScreenSize().height)
+        let circleRadius: CGFloat = 12
+        let contentY = worldPoint.y - drawingBounds.minY
+
+        // 1) 顶部堆叠
+        if !pinnedTopRecordUUIDs.isEmpty {
+            for (stackIdx, uuid) in pinnedTopRecordUUIDs.enumerated() {
+                guard let aIndex = resolveIndex(uuid) else { continue }
+                let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
+                let circleCenterX = pinnedRect.maxX - circleRadius - 8
+                let circleCenterY = pinnedRect.midY
+                let dx = worldPoint.x - circleCenterX
+                let dy = worldPoint.y - circleCenterY
+                if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+            }
+        }
+        // 2) 底部堆叠
+        if !pinnedBottomRecordUUIDs.isEmpty {
+            for (stackIdx, uuid) in pinnedBottomRecordUUIDs.enumerated() {
+                guard let aIndex = resolveIndex(uuid) else { continue }
+                let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
+                let circleCenterX = pinnedRect.maxX - circleRadius - 8
+                let circleCenterY = pinnedRect.midY
+                let dx = worldPoint.x - circleCenterX
+                let dy = worldPoint.y - circleCenterY
+                if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+            }
+        }
+        // 3) 单锚贴边
+        if let uuid = anchoredRecordUUID, anchoredEdge != .none, let aIndex = resolveIndex(uuid) {
+            let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
+            let circleCenterX = pinnedRect.maxX - circleRadius - 8
+            let circleCenterY = pinnedRect.midY
+            let dx = worldPoint.x - circleCenterX
+            let dy = worldPoint.y - circleCenterY
+            if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+        }
+
+        // 4) 常规（非固定）位置
+        guard let displayIndex = displayIndexAtContentY(contentY),
+              displayIndex < displayItems.count,
+              displayIndex < displayBaseMinY.count else { return nil }
+        guard case .record(let recordIndex) = displayItems[displayIndex] else { return nil }
+
+        guard let recordUUID = uuidForIndex(recordIndex) else { return nil }
+        if pinnedTopRecordUUIDs.contains(recordUUID)
+            || pinnedBottomRecordUUIDs.contains(recordUUID)
+            || (anchoredRecordUUID == recordUUID && anchoredEdge != .none) {
+            return nil
+        }
+
+        guard let itemRect = contentRectForRecordIndex(recordIndex, in: drawingBounds, offset: contentOffset) else { return nil }
+        let circleCenterX = itemRect.maxX - circleRadius - 8
+        let circleCenterY = itemRect.midY
+        let dx = worldPoint.x - circleCenterX
+        let dy = worldPoint.y - circleCenterY
+        return (dx*dx + dy*dy) <= circleRadius*circleRadius ? recordIndex : nil
+    }
+
+    /// 检测点击位置是否在某个绿色圆圈上
+    private func checkCircleTap(at point: CGPoint) -> Int? {
+        if point.y < listViewportTopYScreen() { return nil }
+        let drawingWidth = customWidth ?? bounds.width
+        let listH = viewportScreenSize().height
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listH)
+        let worldPoint = screenToWorld(point)
+
+        // 优先检测 pinned/anchored
+        do {
+            let circleRadius: CGFloat = 12
+            if !pinnedTopRecordUUIDs.isEmpty {
+                for (stackIdx, uuid) in pinnedTopRecordUUIDs.enumerated() {
+                    guard let aIndex = resolveIndex(uuid) else { continue }
+                    let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
+                    let circleCenterX = pinnedRect.maxX - circleRadius - 8
+                    let circleCenterY = pinnedRect.midY
+                    let dx = worldPoint.x - circleCenterX
+                    let dy = worldPoint.y - circleCenterY
+                    if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+                }
+            }
+            if !pinnedBottomRecordUUIDs.isEmpty {
+                for (stackIdx, uuid) in pinnedBottomRecordUUIDs.enumerated() {
+                    guard let aIndex = resolveIndex(uuid) else { continue }
+                    let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
+                    let circleCenterX = pinnedRect.maxX - circleRadius - 8
+                    let circleCenterY = pinnedRect.midY
+                    let dx = worldPoint.x - circleCenterX
+                    let dy = worldPoint.y - circleCenterY
+                    if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+                }
+            }
+            if let uuid = anchoredRecordUUID, anchoredEdge != .none, let aIndex = resolveIndex(uuid) {
+                let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
+                let circleCenterX = pinnedRect.maxX - circleRadius - 8
+                let circleCenterY = pinnedRect.midY
+                let dx = worldPoint.x - circleCenterX
+                let dy = worldPoint.y - circleCenterY
+                if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+            }
+        }
+
+        let circleRadius: CGFloat = 12
+        let contentY = worldPoint.y - drawingBounds.minY
+        guard let displayIndex = displayIndexAtContentY(contentY),
+              displayIndex < displayItems.count,
+              displayIndex < displayBaseMinY.count else { return nil }
+        guard case .record(let recordIndex) = displayItems[displayIndex] else { return nil }
+
+        guard let recordUUID = uuidForIndex(recordIndex) else { return nil }
+        if pinnedTopRecordUUIDs.contains(recordUUID)
+            || pinnedBottomRecordUUIDs.contains(recordUUID)
+            || (anchoredRecordUUID == recordUUID && anchoredEdge != .none) {
+            return nil
+        }
+
+        guard let itemRect = contentRectForRecordIndex(recordIndex, in: drawingBounds, offset: contentOffset) else { return nil }
+        let circleCenterX = itemRect.maxX - circleRadius - 8
+        let circleCenterY = itemRect.midY
+        let dx = worldPoint.x - circleCenterX
+        let dy = worldPoint.y - circleCenterY
+        return (dx*dx + dy*dy) <= circleRadius*circleRadius ? recordIndex : nil
+    }
+
+    /// 检测点击位置是否在某个红色圆圈上
+    private func checkRedCircleTap(at point: CGPoint) -> Int? {
+        if point.y < listViewportTopYScreen() { return nil }
+        let drawingWidth = customWidth ?? bounds.width
+        let listH = viewportScreenSize().height
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listH)
+        let worldPoint = screenToWorld(point)
+
+        do {
+            let circleRadius: CGFloat = 12
+            let spacing: CGFloat = 8
+            if !pinnedTopRecordUUIDs.isEmpty {
+                for (stackIdx, uuid) in pinnedTopRecordUUIDs.enumerated() {
+                    guard let aIndex = resolveIndex(uuid) else { continue }
+                    let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
+                    let greenCenterX = pinnedRect.maxX - circleRadius - 8
+                    let greenCenterY = pinnedRect.midY
+                    let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+                    let dx = worldPoint.x - redCenterX
+                    let dy = worldPoint.y - greenCenterY
+                    if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+                }
+            }
+            if !pinnedBottomRecordUUIDs.isEmpty {
+                for (stackIdx, uuid) in pinnedBottomRecordUUIDs.enumerated() {
+                    guard let aIndex = resolveIndex(uuid) else { continue }
+                    let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
+                    let greenCenterX = pinnedRect.maxX - circleRadius - 8
+                    let greenCenterY = pinnedRect.midY
+                    let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+                    let dx = worldPoint.x - redCenterX
+                    let dy = worldPoint.y - greenCenterY
+                    if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+                }
+            }
+            if let uuid = anchoredRecordUUID, anchoredEdge != .none, let aIndex = resolveIndex(uuid) {
+                let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
+                let greenCenterX = pinnedRect.maxX - circleRadius - 8
+                let greenCenterY = pinnedRect.midY
+                let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+                let dx = worldPoint.x - redCenterX
+                let dy = worldPoint.y - greenCenterY
+                if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+            }
+        }
+
+        let circleRadius: CGFloat = 12
+        let spacing: CGFloat = 8
+        let contentY = worldPoint.y - drawingBounds.minY
+        guard let displayIndex = displayIndexAtContentY(contentY),
+              displayIndex < displayItems.count,
+              displayIndex < displayBaseMinY.count else { return nil }
+        guard case .record(let recordIndex) = displayItems[displayIndex] else { return nil }
+
+        guard let recordUUID = uuidForIndex(recordIndex) else { return nil }
+        if pinnedTopRecordUUIDs.contains(recordUUID)
+            || pinnedBottomRecordUUIDs.contains(recordUUID)
+            || (anchoredRecordUUID == recordUUID && anchoredEdge != .none) {
+            return nil
+        }
+
+        guard let itemRect = contentRectForRecordIndex(recordIndex, in: drawingBounds, offset: contentOffset) else { return nil }
+        let greenCenterX = itemRect.maxX - circleRadius - 8
+        let greenCenterY = itemRect.midY
+        let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+        let dx = worldPoint.x - redCenterX
+        let dy = worldPoint.y - greenCenterY
+        return (dx*dx + dy*dy) <= circleRadius*circleRadius ? recordIndex : nil
+    }
+
+    /// 检测点击位置是否在某个橙色圆圈上（编辑）
+    private func checkEditCircleTap(at point: CGPoint) -> Int? {
+        if point.y < listViewportTopYScreen() { return nil }
+        let drawingWidth = customWidth ?? bounds.width
+        let listH = viewportScreenSize().height
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listH)
+        let worldPoint = screenToWorld(point)
+
+        do {
+            let circleRadius: CGFloat = 12
+            let spacing: CGFloat = 8
+            if !pinnedTopRecordUUIDs.isEmpty {
+                for (stackIdx, uuid) in pinnedTopRecordUUIDs.enumerated() {
+                    guard let aIndex = resolveIndex(uuid) else { continue }
+                    let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
+                    let greenCenterX = pinnedRect.maxX - circleRadius - 8
+                    let greenCenterY = pinnedRect.midY
+                    let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+                    let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+                    let dx = worldPoint.x - orangeCenterX
+                    let dy = worldPoint.y - greenCenterY
+                    if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+                }
+            }
+            if !pinnedBottomRecordUUIDs.isEmpty {
+                for (stackIdx, uuid) in pinnedBottomRecordUUIDs.enumerated() {
+                    guard let aIndex = resolveIndex(uuid) else { continue }
+                    let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
+                    let greenCenterX = pinnedRect.maxX - circleRadius - 8
+                    let greenCenterY = pinnedRect.midY
+                    let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+                    let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+                    let dx = worldPoint.x - orangeCenterX
+                    let dy = worldPoint.y - greenCenterY
+                    if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+                }
+            }
+            if let uuid = anchoredRecordUUID, anchoredEdge != .none, let aIndex = resolveIndex(uuid) {
+                let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
+                let greenCenterX = pinnedRect.maxX - circleRadius - 8
+                let greenCenterY = pinnedRect.midY
+                let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+                let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+                let dx = worldPoint.x - orangeCenterX
+                let dy = worldPoint.y - greenCenterY
+                if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+            }
+        }
+
+        let circleRadius: CGFloat = 12
+        let spacing: CGFloat = 8
+        let contentY = worldPoint.y - drawingBounds.minY
+        guard let displayIndex = displayIndexAtContentY(contentY),
+              displayIndex < displayItems.count,
+              displayIndex < displayBaseMinY.count else { return nil }
+        guard case .record(let recordIndex) = displayItems[displayIndex] else { return nil }
+
+        guard let recordUUID = uuidForIndex(recordIndex) else { return nil }
+        if pinnedTopRecordUUIDs.contains(recordUUID)
+            || pinnedBottomRecordUUIDs.contains(recordUUID)
+            || (anchoredRecordUUID == recordUUID && anchoredEdge != .none) {
+            return nil
+        }
+
+        guard let itemRect = contentRectForRecordIndex(recordIndex, in: drawingBounds, offset: contentOffset) else { return nil }
+        let greenCenterX = itemRect.maxX - circleRadius - 8
+        let greenCenterY = itemRect.midY
+        let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+        let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+        let dx = worldPoint.x - orangeCenterX
+        let dy = worldPoint.y - greenCenterY
+        return (dx*dx + dy*dy) <= circleRadius*circleRadius ? recordIndex : nil
+    }
+
+    /// 检测点击位置是否在某个蓝色圆圈上（用于图片预览）
+    private func checkBlueCircleTap(at point: CGPoint) -> Int? {
+        if point.y < listViewportTopYScreen() { return nil }
+        let drawingWidth = customWidth ?? bounds.width
+        let listH = viewportScreenSize().height
+        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listH)
+        let worldPoint = screenToWorld(point)
+
+        do {
+            let circleRadius: CGFloat = 12
+            let spacing: CGFloat = 8
+            if !pinnedTopRecordUUIDs.isEmpty {
+                for (stackIdx, uuid) in pinnedTopRecordUUIDs.enumerated() {
+                    guard let aIndex = resolveIndex(uuid) else { continue }
+                    let record = records[aIndex]
+                    guard let attachments = record.attachments, !attachments.isEmpty else { continue }
+                    _ = attachments
+                    let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
+                    let greenCenterX = pinnedRect.maxX - circleRadius - 8
+                    let greenCenterY = pinnedRect.midY
+                    let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+                    let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+                    let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
+                    let dx = worldPoint.x - blueCenterX
+                    let dy = worldPoint.y - greenCenterY
+                    if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+                }
+            }
+            if !pinnedBottomRecordUUIDs.isEmpty {
+                for (stackIdx, uuid) in pinnedBottomRecordUUIDs.enumerated() {
+                    guard let aIndex = resolveIndex(uuid) else { continue }
+                    let record = records[aIndex]
+                    guard let attachments = record.attachments, !attachments.isEmpty else { continue }
+                    _ = attachments
+                    let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
+                    let greenCenterX = pinnedRect.maxX - circleRadius - 8
+                    let greenCenterY = pinnedRect.midY
+                    let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+                    let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+                    let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
+                    let dx = worldPoint.x - blueCenterX
+                    let dy = worldPoint.y - greenCenterY
+                    if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+                }
+            }
+            if let uuid = anchoredRecordUUID, anchoredEdge != .none, let aIndex = resolveIndex(uuid) {
+                let record = records[aIndex]
+                guard let attachments = record.attachments, !attachments.isEmpty else { return nil }
+                _ = attachments
+                let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
+                let greenCenterX = pinnedRect.maxX - circleRadius - 8
+                let greenCenterY = pinnedRect.midY
+                let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+                let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+                let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
+                let dx = worldPoint.x - blueCenterX
+                let dy = worldPoint.y - greenCenterY
+                if (dx*dx + dy*dy) <= circleRadius*circleRadius { return aIndex }
+            }
+        }
+
+        let circleRadius: CGFloat = 12
+        let spacing: CGFloat = 8
+        let contentY = worldPoint.y - drawingBounds.minY
+        guard let displayIndex = displayIndexAtContentY(contentY),
+              displayIndex < displayItems.count,
+              displayIndex < displayBaseMinY.count else { return nil }
+        guard case .record(let recordIndex) = displayItems[displayIndex] else { return nil }
+
+        guard let recordUUID = uuidForIndex(recordIndex) else { return nil }
+        if pinnedTopRecordUUIDs.contains(recordUUID)
+            || pinnedBottomRecordUUIDs.contains(recordUUID)
+            || (anchoredRecordUUID == recordUUID && anchoredEdge != .none) {
+            return nil
+        }
+
+        let record = records[recordIndex]
+        guard let attachments = record.attachments, !attachments.isEmpty else { return nil }
+        _ = attachments
+        guard let itemRect = contentRectForRecordIndex(recordIndex, in: drawingBounds, offset: contentOffset) else { return nil }
+        let greenCenterX = itemRect.maxX - circleRadius - 8
+        let greenCenterY = itemRect.midY
+        let redCenterX = greenCenterX - (2 * circleRadius + spacing)
+        let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
+        let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
+        let dx = worldPoint.x - blueCenterX
+        let dy = worldPoint.y - greenCenterY
+        return (dx*dx + dy*dy) <= circleRadius*circleRadius ? recordIndex : nil
+    }
     
     var customWidth: CGFloat? = nil {
         didSet {
@@ -4093,7 +4341,45 @@ class EventListDrawViewMac: NSView {
     
     var scrollMultiplier: CGFloat = 1.0  // 滚动倍数（输入到列表移动的比例）
     
-    /// 状态：是否正在操作圆圈
+    // MARK: - Anchoring / linking state (macOS) - Shared models (see EventListInteractionModels.swift)
+    /// 锚定行：使用 Record.uuid 作为稳定身份（避免筛选/重排导致 index 过期）
+    private var anchoredRecordUUID: String? = nil
+    private var anchoredEdge: AnchorEdge = .none
+    /// 红圈“被选中状态”的多选集合（蓝色高亮）
+    private var selectedRecordUUIDs: Set<String> = []
+    /// 顶部/底部堆叠（同侧悬浮）支持
+    private var pinnedTopRecordUUIDs: [String] = []
+    private var pinnedBottomRecordUUIDs: [String] = []
+    private let edgePadding: CGFloat = 12
+
+    /// 锚定需求栈：选中先入栈，连线后入栈；结束连线或取消选中时出栈
+    private var anchorStack: [AnchorLayer] = []
+
+    /// 统一的连线状态（仅用于绿圈“连线状态”会话）
+    private var linkingState: LinkingState? = nil
+
+    /// 当前 records 的 uuid -> index 映射（records 更新时重建）
+    private var recordIndexByUUID: [String: Int] = [:]
+    private func resolveIndex(_ uuid: String) -> Int? { recordIndexByUUID[uuid] }
+    private func uuidForIndex(_ idx: Int) -> String? {
+        guard idx >= 0 && idx < records.count else { return nil }
+        return records[idx].uuid
+    }
+
+    // 说明：为减少大范围重写，部分绘制/命中逻辑仍以 recordIndex(Int) 作为入参。
+    // 这些计算属性把“稳定 UUID 状态”映射为“当前 records 的 index 视图”，避免筛选后 index 过期导致越界。
+    private var anchoredIndex: Int? {
+        guard let uuid = anchoredRecordUUID else { return nil }
+        return resolveIndex(uuid)
+    }
+    private var pinnedTopIndices: [Int] { pinnedTopRecordUUIDs.compactMap { resolveIndex($0) } }
+    private var pinnedBottomIndices: [Int] { pinnedBottomRecordUUIDs.compactMap { resolveIndex($0) } }
+    private var selectedIndices: Set<Int> { Set(selectedRecordUUIDs.compactMap { resolveIndex($0) }) }
+
+    /// 圆圈拖拽的连线状态（macOS：单 pointer，使用 key=0）
+    private var circleLineStates: [Int: CircleLineState] = [:]
+
+    /// 状态：是否正在操作圆圈（拖拽连线会话中）
     private var isCircleTouching: Bool = false
     
     // 滚动偏移量（向上滚动时增加）
@@ -4102,6 +4388,10 @@ class EventListDrawViewMac: NSView {
             // 限制滚动范围：不能滚动到负值，也不能超出内容
             let maxOffset = max(0, calculateTotalHeight() - viewportWorldSize().height)
             contentOffset = max(0, min(contentOffset, maxOffset))
+
+            // 滚动期间动态更新顶部/底部堆叠集合
+            pinnedTopRecordUUIDs = computePinnedTopCandidates()
+            pinnedBottomRecordUUIDs = computePinnedBottomCandidates()
             
             // 触发重绘
             needsDisplay = true
@@ -4195,6 +4485,20 @@ class EventListDrawViewMac: NSView {
         
         // 缩放/拖拽进行中：不允许同时滚动
         if isMagnifying || isPanning { return }
+        
+        // 连线/圆圈拖拽进行中：不允许同时滚动（与 iOS 语义对齐）
+        if isCircleTouching || linkingState != nil { return }
+
+        // HUD（CanvasUI）：若滚轮发生在栏目区域内，则优先用于栏目横向滚动（避免影响列表滚动）
+        do {
+            let loc = convert(event.locationInWindow, from: nil)
+            // 优先支持横向滚轮；若用户在 macOS 使用 shift+滚轮（常见：deltaX=0, deltaY!=0），也可用 dy 当作 dx
+            let dx = event.deltaX != 0 ? event.deltaX : -event.deltaY
+            if dispatchCanvasHudPointer(phase: .scrollWheel, location: loc, delta: CGPoint(x: dx, y: event.deltaY)) {
+                needsDisplay = true
+                return
+            }
+        }
         
         // 检查窗口是否有焦点，避免窗口切换时触发 NSXPCDecoder 错误
         let hasFocus = window?.isKeyWindow ?? false
@@ -4300,31 +4604,14 @@ class EventListDrawViewMac: NSView {
             super.scrollWheel(with: event)
         }
     }
-    
-    /// 检测点击位置是否在某个绿色圆圈上
-    private func checkCircleTap(at point: CGPoint) -> Int? {
-        let drawingWidth = customWidth ?? bounds.width
-        let drawingHeight = customHeight ?? bounds.height
-        let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: drawingHeight)
-        let worldPoint = screenToWorld(point)
-        let circleRadius: CGFloat = 6
-        let contentY = worldPoint.y - drawingBounds.minY
-        guard let displayIndex = displayIndexAtContentY(contentY),
-              displayIndex < displayItems.count else { return nil }
-        guard case .record(let recordIndex) = displayItems[displayIndex] else { return nil }
-        guard let itemRect = contentRectForRecordIndex(recordIndex, in: drawingBounds, offset: contentOffset) else { return nil }
-        
-        let circleCenterX = itemRect.maxX - circleRadius - 8
-        let circleCenterY = itemRect.midY
-        let dx = worldPoint.x - circleCenterX
-        let dy = worldPoint.y - circleCenterY
-        return (dx*dx + dy*dy) <= circleRadius*circleRadius ? recordIndex : nil
-    }
-    
+
     // 处理缩放手势（触控板捏合）
     override func magnify(with event: NSEvent) {
         let anchor = convert(event.locationInWindow, from: nil)
         let anchorWorld = screenToWorld(anchor)
+        
+        // 连线/圆圈拖拽进行中：禁止进入缩放（与 iOS 语义对齐）
+        if isCircleTouching || linkingState != nil { return }
         
         // phase 在触控板手势中可用；鼠标设备通常不会触发 magnify
         switch event.phase {
@@ -4350,45 +4637,51 @@ class EventListDrawViewMac: NSView {
     // 处理鼠标点击，确保视图成为第一响应者
     override func mouseDown(with event: NSEvent) {
         let clickLocation = convert(event.locationInWindow, from: nil)
-        
-        // HUD 命中优先（按下高亮；抬手触发；滑出取消；dropdown 同规则）
-        let hudInput = EventListHudBar.Input(
-            bounds: bounds,
-            safeInsets: .zero,
-            topFrozenBottomY: 0,
-            barSize: hudBarSize,
-            align: .center,
-            overflow: .scaleDown,
-            enableScaleDown: false,
-            contentScrollX: hudContentScrollX,
-            useRoundedCorners: false,
-            isLoading: isLoading,
-            pressedHit: nil,
-            zoomScale: zoomScale,
-            threads: threads,
-            selectedThreadUUID: selectedThreadUUID,
-            selectedRecordType: selectedRecordType
-        )
-        let hit = hudBar.hitTarget(point: clickLocation, input: hudInput)
-        let insideBar = hudBar.layout.barRect.contains(clickLocation)
-        if hit != .none || insideBar {
-            // beginHit 语义同 iOS：
-            // - 命中具体控件（含 dropdown 选项）：beginHit=hit
-            // - 栏内空白处：beginHit=.none（用于进入横向滚动）
-            if hit != .none {
-                hudPressedBeginHit = hit
-                hudPressedHit = hit
-            } else if insideBar {
-                hudPressedBeginHit = .none
-                hudPressedHit = nil
-            } else {
-                hudPressedBeginHit = nil
-                hudPressedHit = nil
+
+        // HUD（CanvasUI）命中优先（按下高亮；抬手触发；滑出取消；dropdown overlay 同规则）
+        do {
+            if dispatchCanvasHudPointer(phase: .began, location: clickLocation) {
+                needsDisplay = true
+                return
             }
-            hudIsScrollingX = false
-            hudScrollBeginPoint = clickLocation
-            hudScrollBeginContentX = hudContentScrollX
-            needsDisplay = true
+        }
+        
+        // 分区：栏目区域不参与列表交互
+        if clickLocation.y < listViewportTopYScreen() { return }
+
+        // 最优先检测蓝色圆圈（图片附件）
+        if let blueIndex = checkBlueCircleTap(at: clickLocation) {
+            Debugger.log("🔵 [蓝圈点击](macOS) 行: #\(blueIndex)")
+            // macOS 端暂不弹出 SwiftUI 预览（如需对齐，可在后续把回调一路抬到 EventList）
+            return
+        }
+        
+        // 橙色圆圈（编辑）
+        if let editIndex = checkEditCircleTap(at: clickLocation) {
+            Debugger.log("🟠 [橙圈点击](macOS) 行: #\(editIndex)")
+            return
+        }
+
+        // 红色圆圈（被选中状态：蓝色高亮）
+        if let redIndex = checkRedCircleTap(at: clickLocation) {
+            Debugger.log("🔴 [红圈点击](macOS) 行: #\(redIndex)")
+            if let ls = linkingState, ls.mode == .green {
+                Debugger.log("🔴 [红圈点击](macOS) 忽略（连线活动中），tap=#\(redIndex)")
+                return
+            }
+            guard let redUUID = uuidForIndex(redIndex) else {
+                Debugger.error("🧨 [红圈点击](macOS) index 越界：#\(redIndex) records.count=\(records.count)")
+                return
+            }
+            if selectedRecordUUIDs.contains(redUUID) {
+                selectedRecordUUIDs.remove(redUUID)
+                popSelected(redUUID)
+                Debugger.log("🔴 [红圈点击](macOS) 离开被选中: #\(redIndex)")
+            } else {
+                selectedRecordUUIDs.insert(redUUID)
+                pushSelected(redUUID)
+                Debugger.success("🔴 [红圈点击](macOS) 进入被选中: #\(redIndex)")
+            }
             return
         }
         
@@ -4397,6 +4690,16 @@ class EventListDrawViewMac: NSView {
             // 点击到圆圈，设置状态
             isCircleTouching = true
             let record = records[tappedIndex]
+            let tappedUUID = record.uuid
+            createLineState(pointerId: 0, circleRecordUUID: tappedUUID, pointScreen: clickLocation)
+
+            if linkingState == nil {
+                linkingState = LinkingState(mode: .green, sourceUUID: tappedUUID, greenTouchCount: 1)
+                pushLinking(tappedUUID)
+            } else if var ls = linkingState {
+                ls.greenTouchCount += 1
+                linkingState = ls
+            }
             Debugger.success("🎯 [圆圈触摸开始] 索引: #\(tappedIndex)")
             Debugger.log("🎯    → 记录类型: \(record.type.rawValue)")
             Debugger.log("🎯    → 记录内容: \(record.detail.prefix(30))...")
@@ -4418,67 +4721,10 @@ class EventListDrawViewMac: NSView {
     }
     
     override func mouseUp(with event: NSEvent) {
-        // HUD：抬手触发（仅当抬手仍在同一 Hit 内）
-        if hudPressedBeginHit != nil || hudBar.layout.barRect.contains(convert(event.locationInWindow, from: nil)) {
+        // HUD（CanvasUI）：抬手触发
+        if canvasHudRuntime.downId(pointerId: 0) == canvasHudID {
             let loc = convert(event.locationInWindow, from: nil)
-            let hudInput = EventListHudBar.Input(
-                bounds: bounds,
-                safeInsets: .zero,
-                topFrozenBottomY: 0,
-                barSize: hudBarSize,
-                align: .center,
-                overflow: .scaleDown,
-                enableScaleDown: false,
-                contentScrollX: hudContentScrollX,
-                useRoundedCorners: false,
-                isLoading: isLoading,
-                pressedHit: nil,
-                zoomScale: zoomScale,
-                threads: threads,
-                selectedThreadUUID: selectedThreadUUID,
-                selectedRecordType: selectedRecordType
-            )
-            if !hudIsScrollingX {
-                let endHit = hudBar.hitTarget(point: loc, input: hudInput)
-                if let beginHit = hudPressedBeginHit, endHit == beginHit {
-                    let action = hudBar.action(for: beginHit, input: hudInput)
-                    if action != .none {
-                        switch action {
-                        case .reset:
-                            hudBar.state.dropdown = .none
-                            setCameraFromExternal(.default, animated: false)
-                        case .refresh:
-                            hudBar.state.dropdown = .none
-                            if !isLoading { onRefreshRequested?() }
-                        case .toggleThreadDropdown:
-                            hudBar.state.dropdown = (hudBar.state.dropdown == .thread) ? .none : .thread
-                        case .toggleTypeDropdown:
-                            hudBar.state.dropdown = (hudBar.state.dropdown == .type) ? .none : .type
-                        case .closeDropdown:
-                            hudBar.state.dropdown = .none
-                        case .threadPageUp:
-                            hudBar.state.threadPageStart = max(0, hudBar.state.threadPageStart - 10)
-                        case .threadPageDown:
-                            let entriesCount = 1 + threads.count
-                            let maxStart = max(0, entriesCount - 1)
-                            hudBar.state.threadPageStart = min(maxStart, hudBar.state.threadPageStart + 10)
-                        case .selectThread(let uuid):
-                            selectedThreadUUID = uuid
-                            hudBar.state.dropdown = .none
-                            onFilterChanged?(selectedThreadUUID, selectedRecordType)
-                        case .selectType(let t):
-                            selectedRecordType = t
-                            hudBar.state.dropdown = .none
-                            onFilterChanged?(selectedThreadUUID, selectedRecordType)
-                        case .none:
-                            break
-                        }
-                    }
-                }
-            }
-            hudPressedBeginHit = nil
-            hudPressedHit = nil
-            hudIsScrollingX = false
+            _ = dispatchCanvasHudPointer(phase: .ended, location: loc)
             needsDisplay = true
             super.mouseUp(with: event)
             return
@@ -4486,6 +4732,52 @@ class EventListDrawViewMac: NSView {
         
         // 鼠标释放时，重置状态
         if isCircleTouching {
+            // 释放前检查连线末端是否命中“另一行”的绿色圆圈
+            if let state = circleLineStates[0] {
+                let endPoint = state.touchPoint
+                if let hitIndex = circleIndexAt(worldPoint: endPoint),
+                   let hitUUID = uuidForIndex(hitIndex),
+                   hitUUID != state.circleRecordUUID
+                {
+                    Debugger.log("🟡 [连线结束命中](macOS) 行: #\(hitIndex)")
+                    if let srcIndex = resolveIndex(state.circleRecordUUID),
+                       srcIndex >= 0, srcIndex < records.count,
+                       hitIndex >= 0, hitIndex < records.count
+                    {
+                        let edge = Edge(source: records[srcIndex], target: records[hitIndex])
+                        if let json = edge.toJSONString() {
+                            Debugger.log("🟩 Edge(macOS): \(json)")
+                        }
+                        let result = EdgeFileWriter.appendEdgeToFolderStore(edge)
+                        switch result {
+                        case .success:
+                            Debugger.success("🟩💾 Edge 已写入 edgeStore1.txt(macOS): #\(srcIndex) → #\(hitIndex)")
+                        case .failure(let err):
+                            Debugger.error("🟩💾 Edge 写入失败(macOS): \(err.localizedDescription)")
+                        }
+                    } else {
+                        Debugger.error("🟩 Edge 写入失败(macOS)：索引越界 srcUUID=\(String(state.circleRecordUUID.prefix(8)))… dst=#\(hitIndex)")
+                    }
+                } else {
+                    Debugger.log("🟡 [连线结束](macOS)")
+                }
+            } else {
+                Debugger.log("🟡 [连线结束](macOS)")
+            }
+
+            removeLineState(pointerId: 0)
+
+            if var ls = linkingState, ls.mode == .green {
+                ls.greenTouchCount = max(0, ls.greenTouchCount - 1)
+                if ls.greenTouchCount == 0 {
+                    Debugger.log("🟡 [连线结束](macOS) 源: uuid=\(String(ls.sourceUUID.prefix(8)))…")
+                    popLinking(ls.sourceUUID)
+                    linkingState = nil
+                } else {
+                    linkingState = ls
+                }
+            }
+
             isCircleTouching = false
             Debugger.log("💻 [圆圈触摸结束] 状态已重置，列表滚动已启用")
         }
@@ -4494,62 +4786,18 @@ class EventListDrawViewMac: NSView {
     
     // 处理鼠标拖动（可选，支持拖动滚动）
     override func mouseDragged(with event: NSEvent) {
-        // HUD pressed tracking：滑出取消，滑回恢复
-        if hudPressedBeginHit != nil || hudBar.layout.barRect.contains(convert(event.locationInWindow, from: nil)) {
+        // HUD（CanvasUI）：拖动（按压态/滑出取消/横向滚动）
+        if canvasHudRuntime.downId(pointerId: 0) == canvasHudID {
             let loc = convert(event.locationInWindow, from: nil)
-            let hudInput = EventListHudBar.Input(
-                bounds: bounds,
-                safeInsets: .zero,
-                topFrozenBottomY: 0,
-                barSize: hudBarSize,
-                align: .center,
-                overflow: .scaleDown,
-                enableScaleDown: false,
-                contentScrollX: hudContentScrollX,
-                useRoundedCorners: false,
-                isLoading: isLoading,
-                pressedHit: nil,
-                zoomScale: zoomScale,
-                threads: threads,
-                selectedThreadUUID: selectedThreadUUID,
-                selectedRecordType: selectedRecordType
-            )
-            let dx = loc.x - hudScrollBeginPoint.x
-            let dy = loc.y - hudScrollBeginPoint.y
-            if !hudIsScrollingX && abs(dx) > 6 && abs(dx) > abs(dy) && hudBar.layout.maxScrollX > 0 {
-                hudIsScrollingX = true
-                hudPressedHit = nil
-                needsDisplay = true
-            }
-            if hudIsScrollingX {
-                let maxX = hudBar.layout.maxScrollX
-                let nextX = max(0, min(hudScrollBeginContentX - dx, maxX))
-                if abs(nextX - hudContentScrollX) > 0.2 {
-                    hudContentScrollX = nextX
-                    if abs(hudContentScrollX - lastHudScrollLogX) > 12 {
-                        lastHudScrollLogX = hudContentScrollX
-                        Debugger.log(
-                            "🧭 HudScroll(macOS) | dx=\(String(format: "%.1f", dx)) dy=\(String(format: "%.1f", dy)) | beginX=\(String(format: "%.1f", hudScrollBeginContentX)) -> scrollX=\(String(format: "%.1f", hudContentScrollX)) / max=\(String(format: "%.1f", maxX))"
-                        )
-                    }
-                    needsDisplay = true
-                }
-                return
-            }
-            if let beginHit = hudPressedBeginHit, beginHit != .none {
-                let cur = hudBar.hitTarget(point: loc, input: hudInput)
-                let next = (cur == beginHit) ? beginHit : nil
-                if next != hudPressedHit {
-                    hudPressedHit = next
-                    needsDisplay = true
-                }
-            }
+            _ = dispatchCanvasHudPointer(phase: .moved, location: loc)
+            needsDisplay = true
             return
         }
         
         // 如果正在操作圆圈，阻止滚动
         if isCircleTouching {
-            Debugger.log("💻 [正在操作圆圈] 列表滚动被阻止")
+            let loc = convert(event.locationInWindow, from: nil)
+            updateLineState(pointerId: 0, pointScreen: loc)
             return
         }
         
@@ -4643,8 +4891,7 @@ class EventListDrawViewMac: NSView {
     fileprivate func calculateVisibleIndices() -> (first: Int?, last: Int?, indices: [Int]) {
         guard !displayItems.isEmpty else { return (nil, nil, []) }
         
-        let drawingHeight = customHeight ?? bounds.height
-        let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: drawingHeight)
+        let drawingBounds = CGRect(x: 0, y: 0, width: customWidth ?? bounds.width, height: viewportScreenSize().height)
         let topWorld = contentOffset
         let bottomWorld = contentOffset + viewportWorldSize().height
         
@@ -4690,21 +4937,16 @@ class EventListDrawViewMac: NSView {
         let listHeight = max(0, fullHeight - listTopScreen)
         let listViewportRectScreen = CGRect(x: 0, y: listTopScreen, width: drawingWidth, height: listHeight)
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listHeight)
-        
-        // 保存上下文状态并裁剪到“列表视口”（确保列表不会绘制到栏目区域）
-        context.saveGState()
-        context.clip(to: listViewportRectScreen)
-        // 列表局部坐标：把 (0,0) 原点下移到栏目底边
-        context.translateBy(x: 0, y: listTopScreen)
-        context.clip(to: drawingBounds)
 
         let topWorld = contentOffset
         let bottomWorld = contentOffset + viewportWorldSize().height
 
-        // 进入世界坐标绘制：先缩放再平移，确保 screen = (world - origin) * scale
-        context.saveGState()
-        context.scaleBy(x: zoomScale, y: zoomScale)
-        context.translateBy(x: -contentOffsetX, y: -contentOffset)
+        // 进入世界坐标绘制：统一走 CanvasWorldTransform + 视口裁剪（确保列表不会绘制到栏目区域）
+        let worldTransform = CanvasWorldTransform(
+            camera: CanvasCamera2D(scale: zoomScale, offsetWorld: CGPoint(x: contentOffsetX, y: contentOffset)),
+            viewport: CanvasViewport(screenRect: listViewportRectScreen)
+        )
+        canvasWithWorldContext(context, transform: worldTransform, clipRectScreen: listViewportRectScreen) { context in
         
         // Thread 连线（macOS，缩小 < 100% 且开始缩进时显示）
         let indentPerLevel = indentWorldPerLevel()
@@ -4737,6 +4979,7 @@ class EventListDrawViewMac: NSView {
             }
             
             struct ThreadNode {
+                let recordIndex: Int
                 let threadUUID: String
                 let laneX: CGFloat
                 let nodeCenter: CGPoint
@@ -4766,7 +5009,9 @@ class EventListDrawViewMac: NSView {
             
             var nodes: [ThreadNode] = []
             nodes.reserveCapacity(64)
+            var includedRecordIndices = Set<Int>()
             
+            // 1) 先收集“随内容滚动”的可见 records（排除 pinned/anchored，避免重复）
             for (displayIndex, item) in displayItems.enumerated() {
                 guard displayIndex < displayBaseMinY.count else { break }
                 guard case .record(let recordIndex) = item else { continue }
@@ -4786,11 +5031,72 @@ class EventListDrawViewMac: NSView {
                       let lx = laneX(for: t) else { continue }
                 
                 nodes.append(ThreadNode(
+                    recordIndex: recordIndex,
                     threadUUID: t,
                     laneX: lx,
                     nodeCenter: CGPoint(x: lx, y: itemRect.midY),
                     rectMinX: itemRect.minX
                 ))
+                includedRecordIndices.insert(recordIndex)
+            }
+
+            // 2) 顶部 pinned
+            if !pinnedTopIndices.isEmpty {
+                for (stackIdx, recordIndex) in pinnedTopIndices.enumerated() {
+                    guard recordIndex >= 0, recordIndex < records.count else { continue }
+                    guard !includedRecordIndices.contains(recordIndex) else { continue }
+                    let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: recordIndex, stackOffset: stackIdx)
+                    guard let t = mainThreadUUID(for: recordIndex),
+                          let lx = laneX(for: t) else { continue }
+                    nodes.append(ThreadNode(
+                        recordIndex: recordIndex,
+                        threadUUID: t,
+                        laneX: lx,
+                        nodeCenter: CGPoint(x: lx, y: pinnedRect.midY),
+                        rectMinX: pinnedRect.minX
+                    ))
+                    includedRecordIndices.insert(recordIndex)
+                }
+            }
+
+            // 3) 底部 pinned
+            if !pinnedBottomIndices.isEmpty {
+                for (stackIdx, recordIndex) in pinnedBottomIndices.enumerated() {
+                    guard recordIndex >= 0, recordIndex < records.count else { continue }
+                    guard !includedRecordIndices.contains(recordIndex) else { continue }
+                    let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: recordIndex, stackOffset: stackIdx)
+                    guard let t = mainThreadUUID(for: recordIndex),
+                          let lx = laneX(for: t) else { continue }
+                    nodes.append(ThreadNode(
+                        recordIndex: recordIndex,
+                        threadUUID: t,
+                        laneX: lx,
+                        nodeCenter: CGPoint(x: lx, y: pinnedRect.midY),
+                        rectMinX: pinnedRect.minX
+                    ))
+                    includedRecordIndices.insert(recordIndex)
+                }
+            }
+
+            // 4) 单锚 pinned（若存在且未被上面覆盖）
+            if let aIndex = anchoredIndex,
+               anchoredEdge != .none,
+               aIndex >= 0, aIndex < records.count,
+               !includedRecordIndices.contains(aIndex),
+               !pinnedTopIndices.contains(aIndex),
+               !pinnedBottomIndices.contains(aIndex) {
+                let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
+                if let t = mainThreadUUID(for: aIndex),
+                   let lx = laneX(for: t) {
+                    nodes.append(ThreadNode(
+                        recordIndex: aIndex,
+                        threadUUID: t,
+                        laneX: lx,
+                        nodeCenter: CGPoint(x: lx, y: pinnedRect.midY),
+                        rectMinX: pinnedRect.minX
+                    ))
+                    includedRecordIndices.insert(aIndex)
+                }
             }
             
             nodes.sort { $0.nodeCenter.y < $1.nodeCenter.y }
@@ -4816,83 +5122,130 @@ class EventListDrawViewMac: NSView {
             context.restoreGState()
         }
         
-        // 虚拟化渲染统计
-        var visibleCount = 0
-        var skippedCount = 0
-        
-        for (displayIndex, item) in displayItems.enumerated() {
-            guard displayIndex < displayBaseMinY.count else { break }
-            let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex]
-            let indentX: CGFloat = {
-                if case .record(let recordIndex) = item { return indentWorld(for: recordIndex) }
-                return 0
-            }()
-            let itemRect = CGRect(
-                x: drawingBounds.minX + 12 + indentX,
-                y: itemMinY,
-                width: drawingBounds.width - 24,
-                height: displayItemHeight(item)
+        // 虚拟化渲染统计（抽离为 CanvasUI world 组件）
+        let stat = EventListCanvasWorldList.drawVisibleItems(
+            context: context,
+            drawingBoundsWorld: drawingBounds,
+            topWorld: topWorld,
+            bottomWorld: bottomWorld,
+            displayItems: displayItems,
+            displayBaseMinY: displayBaseMinY,
+            dateHeaderHeight: dateHeaderHeight,
+            recordDecorStyle: .iOSFull,
+            records: records,
+            indentWorldForRecordIndex: { indentWorld(for: $0) },
+            contentRectForRecordIndex: { idx, b, off in contentRectForRecordIndex(idx, in: b, offset: off) },
+            contentOffsetWorld: contentOffset,
+            anchoredEdgeIsPinned: { idx in anchoredEdge != .none && anchoredIndex == idx },
+            pinnedTopContains: { pinnedTopIndices.contains($0) },
+            pinnedBottomContains: { pinnedBottomIndices.contains($0) }
+        )
+        var visibleCount = stat.visibleCount
+        var skippedCount = stat.skippedCount
+
+        // 顶部/底部堆叠 + 单锚悬浮绘制（CanvasUI world 组件）
+        EventListCanvasWorldList.drawPinnedOverlays(
+            context: context,
+            drawingBoundsWorld: drawingBounds,
+            pinnedTopIndices: pinnedTopIndices,
+            pinnedBottomIndices: pinnedBottomIndices,
+            anchoredIndex: anchoredIndex,
+            anchoredEdgeIsPinned: anchoredEdge != .none,
+            records: records,
+            pinnedDecorStyle: .iOSFull,
+            anchoredDecorStyle: .iOSAnchored,
+            pinnedTopRect: { anchoredPinnedRect(in: drawingBounds, recordIndex: $0, stackOffset: $1) },
+            pinnedBottomRect: { anchoredPinnedRectBottom(in: drawingBounds, recordIndex: $0, stackOffset: $1) },
+            anchoredRect: { anchoredPinnedRect(in: drawingBounds, recordIndex: $0) }
+        )
+
+        // overlay rect 统一计算
+        let overlayPinnedTopRect: (Int, Int) -> CGRect = { anchoredPinnedRect(in: drawingBounds, recordIndex: $0, stackOffset: $1) }
+        let overlayPinnedBottomRect: (Int, Int) -> CGRect = { anchoredPinnedRectBottom(in: drawingBounds, recordIndex: $0, stackOffset: $1) }
+        let overlayAnchoredRect: (Int) -> CGRect = { anchoredPinnedRect(in: drawingBounds, recordIndex: $0) }
+        let overlayScrollingRect: (Int) -> CGRect? = { contentRectForRecordIndex($0, in: drawingBounds, offset: contentOffset) }
+
+        // 绘制圆圈连线（绿圈拖拽）
+        if !circleLineStates.isEmpty {
+            let dragStates: [(circleRecordUUID: String, touchPoint: CGPoint)] = circleLineStates.values.map { ($0.circleRecordUUID, $0.touchPoint) }
+            let segments = EventListCanvasWorldList.circleDragSegments(
+                states: dragStates,
+                resolveIndex: { resolveIndex($0) },
+                circleCenter: { circleCenter(for: $0, in: drawingBounds) }
             )
-            
-            if itemRect.minY > bottomWorld { break }
-            if itemRect.maxY < topWorld {
-                skippedCount += 1
-                continue
-            }
-            
-            switch item {
-            case .dateHeader(let text):
-                let paragraphStyle = NSMutableParagraphStyle()
-                paragraphStyle.alignment = .left
-                paragraphStyle.lineBreakMode = .byTruncatingTail
-                let attributes: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-                    .foregroundColor: NSColor.secondaryLabelColor,
-                    .paragraphStyle: paragraphStyle
-                ]
-                (text as NSString).draw(in: itemRect.insetBy(dx: 12, dy: 4), withAttributes: attributes)
-                visibleCount += 1
-                
-            case .record(let recordIndex):
-                let record = records[recordIndex]
-                EventEntity.draw(record: record, in: itemRect, context: context)
-                
-                // 在右边绘制绿色圆形（垂直居中）
-                let circleRadius: CGFloat = 6
-                let circleCenterX = itemRect.maxX - circleRadius - 8
-                let circleCenterY = itemRect.midY
-                let circleRect = CGRect(
-                    x: circleCenterX - circleRadius,
-                    y: circleCenterY - circleRadius,
-                    width: circleRadius * 2,
-                    height: circleRadius * 2
+            EventListCanvasWorldList.strokeDashedSegments(
+                context: context,
+                segments: segments,
+                strokeColor: NSColor.systemGreen.withAlphaComponent(0.7).cgColor,
+                lineWidth: 2,
+                dash: [4, 3]
+            )
+        }
+
+        // 高亮A：绿圈拖拽触点进入的行（红色）
+        if !circleLineStates.isEmpty {
+            let dragStates: [(circleRecordUUID: String, touchPoint: CGPoint)] = circleLineStates.values.map { ($0.circleRecordUUID, $0.touchPoint) }
+            var highlightIndices = EventListCanvasWorldList.circleDragHighlightIndices(
+                states: dragStates,
+                resolveIndex: { resolveIndex($0) },
+                indexAtWorldPoint: { indexAt(worldPoint: $0) }
+            )
+            highlightIndices = Set(highlightIndices.filter { $0 >= 0 && $0 < records.count })
+            if !highlightIndices.isEmpty {
+                let overlayColor = NSColor.systemRed.withAlphaComponent(0.15).cgColor
+                let rects = EventListCanvasWorldList.rectsForRecordIndices(
+                    highlightIndices,
+                    drawingBoundsWorld: drawingBounds,
+                    pinnedTopIndices: pinnedTopIndices,
+                    pinnedBottomIndices: pinnedBottomIndices,
+                    anchoredIndex: anchoredIndex,
+                    anchoredEdgeIsPinned: anchoredEdge != .none,
+                    pinnedTopRect: overlayPinnedTopRect,
+                    pinnedBottomRect: overlayPinnedBottomRect,
+                    anchoredRect: overlayAnchoredRect,
+                    scrollingRect: overlayScrollingRect
                 )
-                context.setFillColor(NSColor.green.cgColor)
-                context.fillEllipse(in: circleRect)
-                
-                // 如果有图片附件，在绿色圆形左侧绘制蓝色圆形
-                if let attachments = record.attachments, !attachments.isEmpty {
-                    let spacing: CGFloat = 4
-                    let blueCenterX = circleCenterX - (2 * circleRadius + spacing)
-                    let blueCircleRect = CGRect(
-                        x: blueCenterX - circleRadius,
-                        y: circleCenterY - circleRadius,
-                        width: circleRadius * 2,
-                        height: circleRadius * 2
-                    )
-                    context.setFillColor(NSColor.systemBlue.cgColor)
-                    context.fillEllipse(in: blueCircleRect)
-                }
-                
-                visibleCount += 1
+                EventListCanvasWorldList.fillOverlayRects(context: context, rects: rects, color: overlayColor)
             }
         }
-        
-        // 退出世界坐标变换（保留裁剪）
-        context.restoreGState()
-        
-        // 恢复上下文状态（结束列表视口裁剪/平移）
-        context.restoreGState()
+
+        // 蓝色高亮：红圈“被选中状态”的行（多选）
+        if !selectedIndices.isEmpty {
+            let overlayColor = NSColor.systemBlue.withAlphaComponent(0.15).cgColor
+            let safeSelected = selectedIndices.filter { $0 >= 0 && $0 < records.count }
+            let rects = EventListCanvasWorldList.rectsForRecordIndices(
+                safeSelected,
+                drawingBoundsWorld: drawingBounds,
+                pinnedTopIndices: pinnedTopIndices,
+                pinnedBottomIndices: pinnedBottomIndices,
+                anchoredIndex: anchoredIndex,
+                anchoredEdgeIsPinned: anchoredEdge != .none,
+                pinnedTopRect: overlayPinnedTopRect,
+                pinnedBottomRect: overlayPinnedBottomRect,
+                anchoredRect: overlayAnchoredRect,
+                scrollingRect: overlayScrollingRect
+            )
+            EventListCanvasWorldList.fillOverlayRects(context: context, rects: rects, color: overlayColor)
+        }
+
+        // 黄色高亮：连线源行（置于蓝色之上）
+        if let ls = linkingState, let idx = resolveIndex(ls.sourceUUID), idx >= 0, idx < records.count {
+            let overlayColor = NSColor.systemYellow.withAlphaComponent(0.18).cgColor
+            let rectToHighlight = EventListCanvasWorldList.rectForRecordIndex(
+                idx,
+                drawingBoundsWorld: drawingBounds,
+                pinnedTopIndices: pinnedTopIndices,
+                pinnedBottomIndices: pinnedBottomIndices,
+                anchoredIndex: anchoredIndex,
+                anchoredEdgeIsPinned: anchoredEdge != .none,
+                pinnedTopRect: overlayPinnedTopRect,
+                pinnedBottomRect: overlayPinnedBottomRect,
+                anchoredRect: overlayAnchoredRect,
+                scrollingRect: overlayScrollingRect
+            )
+            EventListCanvasWorldList.fillOverlayRects(context: context, rects: [rectToHighlight], color: overlayColor)
+        }
+        } // end canvasWithWorldContext(world-space)
         
         // HUD（屏幕坐标，不随缩放/滚动；包含 dropdown overlay，应绘制在列表之上）
         drawHUDScreenSpace(context: context)
