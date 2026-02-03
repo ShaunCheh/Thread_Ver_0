@@ -378,7 +378,9 @@ enum EventListCanvasWorldList {
             let orangeCenter = CGPoint(x: orangeCenterX, y: circleCenterY)
             fillScaledCircle(context: context, center: orangeCenter, radius: circleRadius, color: orange, visibility: decorVisibility)
 
-            if let attachments = record.attachments, !attachments.isEmpty {
+            // 蓝圈语义：图片附件数量（视频附件暂不计入）
+            let attachments = record.imageAttachmentIDs
+            if !attachments.isEmpty {
                 let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
                 #if os(iOS)
                 let blue = UIColor.systemBlue.cgColor
@@ -434,7 +436,9 @@ enum EventListCanvasWorldList {
             let redCenter = CGPoint(x: redCenterX, y: circleCenterY)
             fillScaledCircle(context: context, center: redCenter, radius: circleRadius, color: red, visibility: decorVisibility)
 
-            if let attachments = record.attachments, !attachments.isEmpty {
+            // 蓝圈语义：图片附件数量（视频附件暂不计入）
+            let attachments = record.imageAttachmentIDs
+            if !attachments.isEmpty {
                 let blueCenterX = redCenterX - (2 * circleRadius + spacing)
                 #if os(iOS)
                 let blue = UIColor.systemBlue.cgColor
@@ -480,7 +484,9 @@ enum EventListCanvasWorldList {
             let greenCenter = CGPoint(x: circleCenterX, y: circleCenterY)
             fillScaledCircle(context: context, center: greenCenter, radius: circleRadius, color: green, visibility: decorVisibility)
 
-            if let attachments = record.attachments, !attachments.isEmpty {
+            // 蓝点语义：图片附件存在（视频附件暂不计入）
+            let attachments = record.imageAttachmentIDs
+            if !attachments.isEmpty {
                 let spacing: CGFloat = 4
                 let blueCenterX = circleCenterX - (2 * circleRadius + spacing)
                 #if os(iOS)

@@ -13,6 +13,16 @@ import UIKit
 import AppKit
 #endif
 
+// MARK: - Image Preview Item
+/// 图片预览 sheet 的状态载体（供 EventList 与其平台桥接层共用）
+/// - Note: 此类型需要在同文件内被 `EventListViewiOS` / `EventListViewMac` 的 `@Binding` 引用，
+///         因此不能是 `fileprivate`（否则会触发“属性必须降级为 fileprivate”编译错误）。
+struct ImagePreviewItem: Identifiable {
+    let id: String              // 当前图片ID（Identifiable）
+    let imageIds: [String]      // 全部图片ID
+    let index: Int              // 当前索引
+}
+
 /// EventListCamera - 画布相机状态（单一真源）
 /// - scale: 缩放比例（1.0=100%）
 /// - offset: 世界坐标系中视口的原点偏移（x/y）
@@ -1809,8 +1819,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 for (stackIdx, uuid) in pinnedTopRecordUUIDs.enumerated() {
                     guard let aIndex = resolveIndex(uuid) else { continue }
                     let record = records[aIndex]
-                    // 只有有附件的记录才有蓝色圆圈
-                    guard let attachments = record.attachments, !attachments.isEmpty else { continue }
+                    // 只有有“图片附件”的记录才有蓝色圆圈（历史语义保持不变；视频附件暂不在 EventList 蓝圈中体现）
+                    let attachments = record.imageAttachmentIDs
+                    guard !attachments.isEmpty else { continue }
                     
                     let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                     let greenCenterX = pinnedRect.maxX - circleRadius - 8
@@ -1827,7 +1838,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 for (stackIdx, uuid) in pinnedBottomRecordUUIDs.enumerated() {
                     guard let aIndex = resolveIndex(uuid) else { continue }
                     let record = records[aIndex]
-                    guard let attachments = record.attachments, !attachments.isEmpty else { continue }
+                    let attachments = record.imageAttachmentIDs
+                    guard !attachments.isEmpty else { continue }
                     
                     let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                     let greenCenterX = pinnedRect.maxX - circleRadius - 8
@@ -1842,7 +1854,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             }
             if let uuid = anchoredRecordUUID, anchoredEdge != .none, let aIndex = resolveIndex(uuid) {
                 let record = records[aIndex]
-                guard let attachments = record.attachments, !attachments.isEmpty else { return nil }
+                let attachments = record.imageAttachmentIDs
+                guard !attachments.isEmpty else { return nil }
                 
                 let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
                 let greenCenterX = pinnedRect.maxX - circleRadius - 8
@@ -1872,7 +1885,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         }
         
         let record = records[recordIndex]
-        guard let attachments = record.attachments, !attachments.isEmpty else { return nil }
+        let attachments = record.imageAttachmentIDs
+        guard !attachments.isEmpty else { return nil }
         _ = attachments // 仅用于判空；实际打开预览由外部回调处理
         
         guard let itemRect = contentRectForRecordIndex(recordIndex, in: drawingBounds, offset: contentOffset) else { return nil }
@@ -2240,7 +2254,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 // 明确打印：蓝色圆圈被点击
                 Debugger.log("🔵 [蓝圈点击] 行: #\(blueIndex)")
                 let record = records[blueIndex]
-                if let attachments = record.attachments, !attachments.isEmpty {
+                let attachments = record.imageAttachmentIDs
+                if !attachments.isEmpty {
                     Debugger.success("🔵 [蓝圈点击] 触发图片预览: \(attachments.count) 张图片")
                     // 触发回调，传递所有图片ID和初始索引0（点击蓝圈默认显示第一张）
                     onImageCircleTap?(attachments, 0)
@@ -4278,7 +4293,8 @@ class EventListDrawViewMac: NSView {
                 for (stackIdx, uuid) in pinnedTopRecordUUIDs.enumerated() {
                     guard let aIndex = resolveIndex(uuid) else { continue }
                     let record = records[aIndex]
-                    guard let attachments = record.attachments, !attachments.isEmpty else { continue }
+                    let attachments = record.imageAttachmentIDs
+                    guard !attachments.isEmpty else { continue }
                     _ = attachments
                     let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                     let greenCenterX = pinnedRect.maxX - circleRadius - 8
@@ -4295,7 +4311,8 @@ class EventListDrawViewMac: NSView {
                 for (stackIdx, uuid) in pinnedBottomRecordUUIDs.enumerated() {
                     guard let aIndex = resolveIndex(uuid) else { continue }
                     let record = records[aIndex]
-                    guard let attachments = record.attachments, !attachments.isEmpty else { continue }
+                    let attachments = record.imageAttachmentIDs
+                    guard !attachments.isEmpty else { continue }
                     _ = attachments
                     let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: aIndex, stackOffset: stackIdx)
                     let greenCenterX = pinnedRect.maxX - circleRadius - 8
@@ -4310,7 +4327,8 @@ class EventListDrawViewMac: NSView {
             }
             if let uuid = anchoredRecordUUID, anchoredEdge != .none, let aIndex = resolveIndex(uuid) {
                 let record = records[aIndex]
-                guard let attachments = record.attachments, !attachments.isEmpty else { return nil }
+                let attachments = record.imageAttachmentIDs
+                guard !attachments.isEmpty else { return nil }
                 _ = attachments
                 let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
                 let greenCenterX = pinnedRect.maxX - circleRadius - 8
@@ -4340,7 +4358,8 @@ class EventListDrawViewMac: NSView {
         }
 
         let record = records[recordIndex]
-        guard let attachments = record.attachments, !attachments.isEmpty else { return nil }
+        let attachments = record.imageAttachmentIDs
+        guard !attachments.isEmpty else { return nil }
         _ = attachments
         guard let itemRect = contentRectForRecordIndex(recordIndex, in: drawingBounds, offset: contentOffset) else { return nil }
         let greenCenterX = itemRect.maxX - circleRadius - 8

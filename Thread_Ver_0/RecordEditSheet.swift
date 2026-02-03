@@ -1,6 +1,8 @@
 import SwiftUI
 #if os(iOS)
 import UIKit
+import PhotosUI
+import UniformTypeIdentifiers
 #endif
 
 /// 记录编辑面板（系统 Sheet 容器）
@@ -14,10 +16,14 @@ struct RecordEditSheet: View {
     
     @State private var selectedType: Record.RecordType
     @State private var detailText: String
-    @State private var attachments: [String]
+    @State private var attachments: [AttachmentRef]
 
     // 缩略图策略（运行时可切换；默认 onDemandC）
     @AppStorage(ThumbnailPolicyMode.userDefaultsKey) private var thumbnailModeRaw: String = ThumbnailPolicyMode.onDemandC.rawValue
+
+    #if os(iOS)
+    @State private var isPhotoPickerPresented: Bool = false
+    #endif
     
     init(record: Record, onDone: @escaping () -> Void) {
         self.record = record
@@ -79,6 +85,21 @@ struct RecordEditSheet: View {
                             }
                         }
                         .buttonStyle(.bordered)
+
+                        Button {
+                            isPhotoPickerPresented = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "photo.on.rectangle")
+                                Text("从相册选择")
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .sheet(isPresented: $isPhotoPickerPresented) {
+                            PhotoVideoPicker(selectionLimit: 0) { results in
+                                handlePickedFromPhotoLibrary(results: results)
+                            }
+                        }
                         #endif
                     }
                 }
@@ -173,6 +194,64 @@ struct RecordEditSheet: View {
     }
     
     #if os(iOS)
+    private func handlePickedFromPhotoLibrary(results: [PHPickerResult]) {
+        guard !results.isEmpty else { return }
+        let mode = ThumbnailPolicyMode(rawValue: thumbnailModeRaw) ?? .onDemandC
+        let group = DispatchGroup()
+
+        for r in results {
+            let p = r.itemProvider
+            if p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                group.enter()
+                p.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, error in
+                    defer { group.leave() }
+                    guard let data else {
+                        Debugger.error("🖼️ 相册选择：读取图片失败: \(error?.localizedDescription ?? "unknown")")
+                        return
+                    }
+                    guard let uiImage = UIImage(data: data),
+                          let png = uiImage.pngData() else {
+                        Debugger.error("🖼️ 相册选择：无法转换为 PNG")
+                        return
+                    }
+                    let id = currentAttachmentID()
+                    let save = ImageAttachmentService.shared.savePastedImage(imageData: png, timestamp: id, mode: mode)
+                    switch save {
+                    case .success(let imageId):
+                        DispatchQueue.main.async { attachments.append(.image(id: imageId, ext: "png")) }
+                    case .failure(let e):
+                        Debugger.error("🖼️ 相册选择：保存图片失败: \(e.localizedDescription)")
+                    }
+                }
+                continue
+            }
+
+            if p.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+                group.enter()
+                p.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, error in
+                    defer { group.leave() }
+                    guard let url else {
+                        Debugger.error("🎞️ 相册选择：读取视频失败: \(error?.localizedDescription ?? "unknown")")
+                        return
+                    }
+                    let id = currentAttachmentID()
+                    let save = RecordFileWriter.saveVideo(from: url, timestamp: id)
+                    switch save {
+                    case .success(let ref):
+                        DispatchQueue.main.async { attachments.append(ref) }
+                    case .failure(let e):
+                        Debugger.error("🎞️ 相册选择：保存视频失败: \(e.localizedDescription)")
+                    }
+                }
+                continue
+            }
+        }
+
+        group.notify(queue: .main) {
+            Debugger.success("📷 相册选择完成：新增 \(results.count) 项，当前附件数=\(attachments.count)")
+        }
+    }
+
     // 从剪贴板粘贴图片到附件并立即保存文件（图片）
     private func pasteImageFromClipboard() {
         guard let image = UIPasteboard.general.image else {
@@ -188,7 +267,7 @@ struct RecordEditSheet: View {
         let saveResult = ImageAttachmentService.shared.savePastedImage(imageData: pngData, timestamp: timestamp, mode: mode)
         switch saveResult {
         case .success(let imageId):
-            attachments.append(imageId)
+            attachments.append(.image(id: imageId, ext: "png"))
             Debugger.success("🖼️ 粘贴图片已保存并加入附件: \(imageId)")
         case .failure(let error):
             Debugger.error("🖼️ 粘贴图片保存失败: \(error.localizedDescription)")
@@ -201,6 +280,13 @@ struct RecordEditSheet: View {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd_HHmmss"
         return formatter.string(from: Date())
+    }
+
+    /// 附件ID：避免同秒冲突
+    private func currentAttachmentID() -> String {
+        let base = currentTimestamp()
+        let suffix = String(format: "%04d", Int.random(in: 0...9999))
+        return "\(base)_\(suffix)"
     }
 }
 

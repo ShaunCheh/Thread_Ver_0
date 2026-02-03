@@ -8,15 +8,55 @@
 import SwiftUI
 #if os(iOS)
 import UIKit
+import AVKit
+import PhotosUI
+import UniformTypeIdentifiers
 #elseif os(macOS)
 import AppKit
 #endif
 
-// MARK: - Image Preview Item
-struct ImagePreviewItem: Identifiable {
-    let id: String  // 图片ID（用于Identifiable）
-    let imageIds: [String]  // 所有图片ID数组
-    let index: Int  // 当前显示的图片索引
+#if os(iOS)
+/// iOS15+：从系统相册选择照片/视频（PHPicker）
+/// - Purpose: SwiftUI sheet 入口；返回原始 PHPickerResult 给上层处理（落盘/建模由调用方决定）
+struct PhotoVideoPicker: UIViewControllerRepresentable {
+    var selectionLimit: Int = 0
+    var onPicked: ([PHPickerResult]) -> Void
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration(photoLibrary: .shared())
+        config.selectionLimit = selectionLimit
+        config.filter = .any(of: [.images, .videos])
+
+        let vc = PHPickerViewController(configuration: config)
+        vc.delegate = context.coordinator
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPicked: onPicked)
+    }
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        private let onPicked: ([PHPickerResult]) -> Void
+        init(onPicked: @escaping ([PHPickerResult]) -> Void) {
+            self.onPicked = onPicked
+        }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            picker.dismiss(animated: true)
+            onPicked(results)
+        }
+    }
+}
+#endif
+
+// MARK: - Attachment Preview Item
+struct AttachmentPreviewItem: Identifiable {
+    let id: String               // 用于 Identifiable（稳定即可）
+    let attachments: [AttachmentRef]
+    let index: Int
 }
 
 struct RecordFormView: View {
@@ -31,8 +71,11 @@ struct RecordFormView: View {
     @State private var alertMessage = ""
     @State private var alertTitle = ""
     @FocusState private var isDetailFocused: Bool
-    @State private var imageAttachments: [String] = []  // 存储图片附件的时间戳ID
-    @State private var previewImageItem: ImagePreviewItem? = nil  // 当前预览的图片
+    @State private var attachments: [AttachmentRef] = []  // 附件（图片/视频）
+    @State private var previewAttachmentItem: AttachmentPreviewItem? = nil  // 当前预览的附件
+    #if os(iOS)
+    @State private var isPhotoPickerPresented: Bool = false
+    #endif
     @State private var availableThreads: [Thread] = []
     @State private var selectedThreadUUID: String? = nil
     let refreshTrigger: Int
@@ -70,12 +113,12 @@ struct RecordFormView: View {
         #if os(macOS)
         .frame(minWidth: 400, minHeight: 400)
         #endif
-        .sheet(item: $previewImageItem) { item in
-            let _ = Debugger.log("🖼️ Sheet: 开始构建 sheet，图片 ID: \(item.id)")
-            ImagePreviewSheet(
-                imageId: item.id,
-                onDelete: {
-                    deleteImage(at: item.index)
+        .sheet(item: $previewAttachmentItem) { item in
+            AttachmentPreviewSheet(
+                attachments: item.attachments,
+                initialIndex: item.index,
+                onDeleteCurrent: {
+                    deleteAttachment(at: item.index)
                 }
             )
         }
@@ -304,6 +347,28 @@ struct RecordFormView: View {
                         .cornerRadius(4)
                     }
                     .buttonStyle(.plain)
+
+                    // iOS专用：从相册选择（照片/视频）
+                    Button(action: {
+                        isPhotoPickerPresented = true
+                    }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "photo.on.rectangle")
+                            Text("从相册选择")
+                        }
+                        .font(.caption)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.green.opacity(0.12))
+                        .foregroundColor(.green)
+                        .cornerRadius(4)
+                    }
+                    .buttonStyle(.plain)
+                    .sheet(isPresented: $isPhotoPickerPresented) {
+                        PhotoVideoPicker(selectionLimit: 0) { results in
+                            handlePickedFromPhotoLibrary(results: results)
+                        }
+                    }
                     #elseif os(macOS)
                     Spacer()
                     
@@ -327,20 +392,32 @@ struct RecordFormView: View {
                 }
                 
                 // 图片附件预览栏
-                if !imageAttachments.isEmpty {
+                if !attachments.isEmpty {
                     let mode = ThumbnailPolicyMode(rawValue: thumbnailModeRaw) ?? .onDemandC
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            ForEach(Array(imageAttachments.indices), id: \.self) { index in
-                                let imageId = imageAttachments[index]
-                                AttachmentThumbnailCell(
-                                    imageId: imageId,
-                                    size: 60,
-                                    mode: mode
-                                ) {
-                                    Debugger.log("🖼️ 点击图片索引: \(index), ID: \(imageId)")
-                                    previewImageItem = ImagePreviewItem(id: imageId, imageIds: imageAttachments, index: index)
-                                    Debugger.log("🖼️ 设置 previewImageItem")
+                            ForEach(Array(attachments.enumerated()), id: \.offset) { index, att in
+                                switch att.kind {
+                                case .image:
+                                    AttachmentThumbnailCell(
+                                        imageId: att.id,
+                                        size: 60,
+                                        mode: mode
+                                    ) {
+                                        previewAttachmentItem = AttachmentPreviewItem(
+                                            id: att.debugKey,
+                                            attachments: attachments,
+                                            index: index
+                                        )
+                                    }
+                                case .video:
+                                    VideoAttachmentPlaceholderCell(size: 60) {
+                                        previewAttachmentItem = AttachmentPreviewItem(
+                                            id: att.debugKey,
+                                            attachments: attachments,
+                                            index: index
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -399,6 +476,81 @@ struct RecordFormView: View {
     // MARK: - Helper Functions
     
     #if os(iOS)
+    /// iOS15+：从系统相册选择（照片/视频）
+    private func handlePickedFromPhotoLibrary(results: [PHPickerResult]) {
+        guard !results.isEmpty else { return }
+
+        let mode = ThumbnailPolicyMode(rawValue: thumbnailModeRaw) ?? .onDemandC
+        let group = DispatchGroup()
+
+        for r in results {
+            let p = r.itemProvider
+
+            if p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                group.enter()
+                p.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, error in
+                    defer { group.leave() }
+                    guard let data else {
+                        Debugger.error("🖼️ 相册选择：读取图片数据失败: \(error?.localizedDescription ?? "unknown")")
+                        return
+                    }
+                    guard let uiImage = UIImage(data: data),
+                          let png = uiImage.pngData() else {
+                        Debugger.error("🖼️ 相册选择：无法转换为 PNG")
+                        return
+                    }
+
+                    let id = newAttachmentID()
+                    let save = ImageAttachmentService.shared.savePastedImage(imageData: png, timestamp: id, mode: mode)
+                    switch save {
+                    case .success(let imageId):
+                        DispatchQueue.main.async {
+                            attachments.append(.image(id: imageId, ext: "png"))
+                        }
+                    case .failure(let e):
+                        Debugger.error("🖼️ 相册选择：保存图片失败: \(e.localizedDescription)")
+                    }
+                }
+                continue
+            }
+
+            if p.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+                group.enter()
+                p.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, error in
+                    defer { group.leave() }
+                    guard let url else {
+                        Debugger.error("🎞️ 相册选择：读取视频文件失败: \(error?.localizedDescription ?? "unknown")")
+                        return
+                    }
+                    let id = newAttachmentID()
+                    let save = RecordFileWriter.saveVideo(from: url, timestamp: id)
+                    switch save {
+                    case .success(let ref):
+                        DispatchQueue.main.async {
+                            attachments.append(ref)
+                        }
+                    case .failure(let e):
+                        Debugger.error("🎞️ 相册选择：保存视频失败: \(e.localizedDescription)")
+                    }
+                }
+                continue
+            }
+        }
+
+        group.notify(queue: .main) {
+            alertTitle = "已添加 ✅"
+            alertMessage = "已从相册添加 \(results.count) 个项目\n当前附件数: \(attachments.count)"
+            showingAlert = true
+        }
+    }
+
+    /// 生成附件ID（避免多选时同秒冲突）
+    private func newAttachmentID() -> String {
+        let base = formatDateToRecordTime(Date())
+        let suffix = String(format: "%04d", Int.random(in: 0...9999))
+        return "\(base)_\(suffix)"
+    }
+
     /// iOS专用：检查剪贴板并粘贴图片
     private func checkAndPasteImageFromClipboard() {
         let pasteboard = UIPasteboard.general
@@ -435,12 +587,12 @@ struct RecordFormView: View {
         
         switch result {
         case .success(let imageId):
-            imageAttachments.append(imageId)
+            attachments.append(.image(id: imageId, ext: "png"))
             Debugger.success("🖼️ 图片保存成功，ID: \(imageId)")
-            Debugger.log("🖼️ 当前附件数量: \(imageAttachments.count)")
+            Debugger.log("🖼️ 当前附件数量: \(attachments.count)")
             
             alertTitle = "图片已添加 ✅"
-            alertMessage = "图片已成功添加到附件列表\n当前附件数: \(imageAttachments.count)"
+            alertMessage = "图片已成功添加到附件列表\n当前附件数: \(attachments.count)"
             showingAlert = true
         case .failure(let error):
             Debugger.error("🖼️ 图片保存失败: \(error.localizedDescription)")
@@ -500,12 +652,12 @@ struct RecordFormView: View {
         
         switch result {
         case .success(let imageId):
-            imageAttachments.append(imageId)
+            attachments.append(.image(id: imageId, ext: "png"))
             Debugger.success("🖼️ 图片保存成功，ID: \(imageId)")
-            Debugger.log("🖼️ 当前附件数量: \(imageAttachments.count)")
+            Debugger.log("🖼️ 当前附件数量: \(attachments.count)")
             
             alertTitle = "图片已添加 ✅"
-            alertMessage = "图片已成功添加到附件列表\n当前附件数: \(imageAttachments.count)"
+            alertMessage = "图片已成功添加到附件列表\n当前附件数: \(attachments.count)"
             showingAlert = true
         case .failure(let error):
             Debugger.error("🖼️ 图片保存失败: \(error.localizedDescription)")
@@ -577,9 +729,9 @@ struct RecordFormView: View {
             DispatchQueue.main.async {
                 switch result {
                 case .success(let imageId):
-                    self.imageAttachments.append(imageId)
+                    self.attachments.append(.image(id: imageId, ext: "png"))
                     Debugger.success("🖼️ 图片保存成功，ID: \(imageId)")
-                    Debugger.log("🖼️ 当前附件数量: \(self.imageAttachments.count)")
+                    Debugger.log("🖼️ 当前附件数量: \(self.attachments.count)")
                 case .failure(let error):
                     Debugger.error("🖼️ 图片保存失败: \(error.localizedDescription)")
                 }
@@ -722,7 +874,7 @@ struct RecordFormView: View {
         Debugger.log("创建记录...")
         Debugger.log("记录类型: \(selectedTypeValue.rawValue)")
         Debugger.log("记录时间: \(formatDateToRecordTime(selectedDate))")
-        Debugger.log("图片附件数量: \(imageAttachments.count)")
+        Debugger.log("附件数量: \(attachments.count)")
         let selectedThreadRefs: [String]? = {
             guard let selectedUUID = selectedThreadUUID,
                   availableThreads.contains(where: { $0.uuid == selectedUUID }) else {
@@ -737,13 +889,13 @@ struct RecordFormView: View {
             type: selectedTypeValue,
             detail: trimmedDetail, 
             customDate: selectedDate,
-            attachments: imageAttachments.isEmpty ? nil : imageAttachments,
+            attachments: attachments.isEmpty ? nil : attachments,
             threadRefs: selectedThreadRefs
         )
         Debugger.success("记录创建成功，UUID: \(record.uuid)")
         Debugger.success("记录时间: \(record.time)")
         if let attachments = record.attachments {
-            Debugger.success("记录附件: \(attachments.joined(separator: ", "))")
+            Debugger.success("记录附件: \(attachments.map { $0.debugKey }.joined(separator: ", "))")
         }
         
         // 写入文件（仅写入：所选文件夹下的 defaultStore1.txt，使用 JSON 数组格式）
@@ -801,7 +953,7 @@ struct RecordFormView: View {
             Debugger.log("清空表单")
             detailText = ""
             selectedType = nil
-            imageAttachments = []  // 清空图片附件列表
+            attachments = []  // 清空附件列表
             // 重置为当前时间（程序性变更），并重置手动标记，便于下次切换可自动刷新
             isProgrammaticDateChange = true
             selectedDate = Date()
@@ -817,30 +969,62 @@ struct RecordFormView: View {
         }
     }
     
-    /// 删除指定索引的图片（包括文件系统中的图片文件）
-    private func deleteImage(at index: Int) {
-        guard index < imageAttachments.count else { return }
-        
-        let imageId = imageAttachments[index]
-        Debugger.log("🗑️ 开始删除图片: \(imageId)")
-
-        switch ImageAttachmentService.shared.deleteImage(imageId: imageId) {
-        case .success:
-            Debugger.success("🗑️ 图片（含缩略图）删除成功: \(imageId)")
-        case .failure(let error):
-            Debugger.error("🗑️ 删除图片（含缩略图）失败: \(error.localizedDescription)")
+    /// 删除指定索引的附件（图片/视频）
+    private func deleteAttachment(at index: Int) {
+        guard index >= 0, index < attachments.count else { return }
+        let att = attachments[index]
+        switch att.kind {
+        case .image:
+            let imageId = att.id
+            Debugger.log("🗑️ 开始删除图片: \(imageId)")
+            switch ImageAttachmentService.shared.deleteImage(imageId: imageId) {
+            case .success:
+                Debugger.success("🗑️ 图片（含缩略图）删除成功: \(imageId)")
+            case .failure(let error):
+                Debugger.error("🗑️ 删除图片（含缩略图）失败: \(error.localizedDescription)")
+            }
+        case .video:
+            Debugger.log("🗑️ 开始删除视频: \(att.id).\(att.ext)")
+            switch RecordFileWriter.deleteVideo(id: att.id, ext: att.ext) {
+            case .success:
+                Debugger.success("🗑️ 视频删除成功: \(att.id).\(att.ext)")
+            case .failure(let error):
+                Debugger.error("🗑️ 删除视频失败: \(error.localizedDescription)")
+            }
         }
-        
-        // 从附件数组中移除
-        imageAttachments.remove(at: index)
-        Debugger.log("🗑️ 从附件列表移除，剩余: \(imageAttachments.count)")
-        
-        // 关闭预览
-        previewImageItem = nil
+
+        attachments.remove(at: index)
+        Debugger.log("🗑️ 从附件列表移除，剩余: \(attachments.count)")
+        previewAttachmentItem = nil
     }
 }
 
 // MARK: - Attachment Thumbnail Cell (shows aspect-fit thumb)
+
+/// 视频附件占位缩略图（方案C：先不生成视频缩略图）
+private struct VideoAttachmentPlaceholderCell: View {
+    let size: CGFloat
+    let onTap: () -> Void
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color.gray.opacity(0.15))
+
+            VStack(spacing: 6) {
+                Image(systemName: "video.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(.secondary)
+                Text("视频")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .frame(width: size, height: size)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onTap)
+    }
+}
 
 private struct AttachmentThumbnailCell: View {
     let imageId: String
@@ -896,6 +1080,113 @@ private struct AttachmentThumbnailCell: View {
         #endif
         // 预览 cell 60x60：给一点冗余，避免细节糊
         return Int((size * s) * 2.0)
+    }
+}
+
+// MARK: - Attachment Preview Sheet (image + video)
+/// 方案C：附件预览（图片可浏览；视频可播放；视频缩略图暂用占位符）
+private struct AttachmentPreviewSheet: View {
+    let attachments: [AttachmentRef]
+    let initialIndex: Int
+    let onDeleteCurrent: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var currentIndex: Int
+
+    // 在预览期间保持 folderURL 可访问（视频播放会延迟读取文件）
+    @State private var folderURL: URL? = nil
+    @State private var didStartAccessingFolder: Bool = false
+
+    init(attachments: [AttachmentRef], initialIndex: Int, onDeleteCurrent: @escaping () -> Void) {
+        self.attachments = attachments
+        self.initialIndex = initialIndex
+        self.onDeleteCurrent = onDeleteCurrent
+        self._currentIndex = State(initialValue: initialIndex)
+    }
+
+    var body: some View {
+        #if os(iOS)
+        NavigationView {
+            VStack(spacing: 0) {
+                TabView(selection: $currentIndex) {
+                    ForEach(Array(attachments.enumerated()), id: \.offset) { index, att in
+                        Group {
+                            switch att.kind {
+                            case .image:
+                                if let data = loadImage(att.id),
+                                   let uiImage = UIImage(data: data) {
+                                    Image(uiImage: uiImage)
+                                        .resizable()
+                                        .aspectRatio(contentMode: .fit)
+                                } else {
+                                    Text("无法加载图片").foregroundColor(.secondary)
+                                }
+                            case .video:
+                                if let url = videoURL(att) {
+                                    VideoPlayer(player: AVPlayer(url: url))
+                                } else {
+                                    Text("无法加载视频").foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                        .tag(index)
+                        .padding()
+                    }
+                }
+                .tabViewStyle(.page)
+                .indexViewStyle(.page(backgroundDisplayMode: .always))
+
+                if attachments.count > 1 {
+                    Text("\(currentIndex + 1) / \(attachments.count)")
+                        .font(.headline)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity)
+                        .background(Color(UIColor.systemBackground).opacity(0.9))
+                }
+            }
+            .navigationTitle("附件预览")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+                ToolbarItem(placement: .destructiveAction) {
+                    Button(role: .destructive) {
+                        onDeleteCurrent()
+                        dismiss()
+                    } label: {
+                        Label("删除当前", systemImage: "trash")
+                    }
+                }
+            }
+        }
+        .onAppear {
+            guard folderURL == nil else { return }
+            guard let u = Config.shared.getAccessibleFolderURL() else { return }
+            folderURL = u
+            didStartAccessingFolder = u.startAccessingSecurityScopedResource()
+        }
+        .onDisappear {
+            if didStartAccessingFolder, let u = folderURL {
+                u.stopAccessingSecurityScopedResource()
+            }
+            didStartAccessingFolder = false
+        }
+        #else
+        Text("附件预览仅在 iOS 实现")
+        #endif
+    }
+
+    private func loadImage(_ imageId: String) -> Data? {
+        guard let folderURL else { return nil }
+        let url = folderURL.appendingPathComponent("img/\(imageId).png")
+        return try? Data(contentsOf: url)
+    }
+
+    private func videoURL(_ att: AttachmentRef) -> URL? {
+        guard att.kind == .video else { return nil }
+        guard let folderURL else { return nil }
+        return folderURL.appendingPathComponent("vid/\(att.id).\(att.ext)")
     }
 }
 

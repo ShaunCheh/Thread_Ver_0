@@ -22,6 +22,33 @@ Form
 
 import Foundation
 
+// MARK: - Attachment Model (方案C：结构化附件 + 兼容旧 JSON)
+
+enum AttachmentKind: String, Codable {
+    case image
+    case video
+}
+
+/// 结构化附件引用
+/// - Purpose: 用于替代旧的 attachments:[String]（仅图片ID），支持图片/视频，并保留文件扩展名
+struct AttachmentRef: Codable, Hashable, Identifiable {
+    let kind: AttachmentKind
+    let id: String
+    /// 文件扩展名（不含点）：图片通常是 "png"，视频常见 "mov"/"mp4"
+    let ext: String
+
+    /// 调试/日志用：稳定字符串 key（不影响 Identifiable.id 的语义）
+    var debugKey: String { "\(kind.rawValue):\(id).\(ext)" }
+
+    static func image(id: String, ext: String = "png") -> AttachmentRef {
+        AttachmentRef(kind: .image, id: id, ext: ext)
+    }
+
+    static func video(id: String, ext: String) -> AttachmentRef {
+        AttachmentRef(kind: .video, id: id, ext: ext)
+    }
+}
+
 // MARK: - Record Model
 struct Record: Codable, Identifiable {
     let uuid: String
@@ -29,8 +56,12 @@ struct Record: Codable, Identifiable {
     let type: RecordType
     let detail: String
     let preceding: String?
-    let attachments: [String]?  // 图片附件ID数组（时间戳格式：yyyyMMdd_HHmmss）
+    let attachments: [AttachmentRef]?  // 结构化附件（图片/视频）
     let threadRefs: [String]?   // 关联的 Thread UUID 列表，可为空
+
+    /// 兼容旧 JSON：历史 `defaultStore1.txt` 中 attachments 是 `[String]`（图片ID数组）
+    /// - 仅用于在编码时保留旧形态（避免“读旧 -> 写新”把历史记录全部迁移）
+    private let legacyImageAttachmentIDs: [String]?
     
     var id: String { uuid }
     
@@ -38,8 +69,74 @@ struct Record: Codable, Identifiable {
         case cue = "cue"
         case move = "move"
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case uuid, time, type, detail, preceding, attachments, threadRefs
+    }
+
+    /// 仅供内部：判断当前 attachments 是否等价于 legacy 图片列表
+    private static func isEquivalentToLegacyImages(_ attachments: [AttachmentRef], legacyIDs: [String]) -> Bool {
+        guard attachments.count == legacyIDs.count else { return false }
+        for (a, id) in zip(attachments, legacyIDs) {
+            if a.kind != .image { return false }
+            if a.id != id { return false }
+            if a.ext.lowercased() != "png" { return false }
+        }
+        return true
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        uuid = try c.decode(String.self, forKey: .uuid)
+        time = try c.decode(String.self, forKey: .time)
+        type = try c.decode(RecordType.self, forKey: .type)
+        detail = try c.decode(String.self, forKey: .detail)
+        preceding = try c.decodeIfPresent(String.self, forKey: .preceding)
+        threadRefs = try c.decodeIfPresent([String].self, forKey: .threadRefs)
+
+        // attachments: 支持两种形态
+        // - 新：[{kind,id,ext}, ...]
+        // - 旧：["20251107_234502", ...] （默认视为 png 图片）
+        if let refs = try? c.decodeIfPresent([AttachmentRef].self, forKey: .attachments) {
+            attachments = refs
+            legacyImageAttachmentIDs = nil
+        } else if let legacy = try? c.decodeIfPresent([String].self, forKey: .attachments) {
+            legacyImageAttachmentIDs = legacy
+            attachments = legacy.map { AttachmentRef.image(id: $0, ext: "png") }
+        } else {
+            attachments = nil
+            legacyImageAttachmentIDs = nil
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(uuid, forKey: .uuid)
+        try c.encode(time, forKey: .time)
+        try c.encode(type, forKey: .type)
+        try c.encode(detail, forKey: .detail)
+        try c.encodeIfPresent(preceding, forKey: .preceding)
+        try c.encodeIfPresent(threadRefs, forKey: .threadRefs)
+
+        // 编码策略：
+        // - 若该 Record 来自旧 JSON（legacyImageAttachmentIDs 非空），且当前 attachments 仍等价于 legacy 图片列表，
+        //   则继续写旧形态（[String]），保证“旧记录按旧格式存，新记录用新格式”。\n
+        // - 其他情况（包括含视频/编辑重写/新建记录）写新形态（[AttachmentRef]）。\n
+        if let legacyIDs = legacyImageAttachmentIDs,
+           let atts = attachments,
+           Self.isEquivalentToLegacyImages(atts, legacyIDs: legacyIDs) {
+            try c.encode(legacyIDs, forKey: .attachments)
+        } else {
+            try c.encodeIfPresent(attachments, forKey: .attachments)
+        }
+    }
+
+    /// 兼容旧调用方：仅图片的 id 列表（用于旧 UI/旧 EventList 蓝圈逻辑）
+    var imageAttachmentIDs: [String] {
+        (attachments ?? []).compactMap { $0.kind == .image ? $0.id : nil }
+    }
     
-    init(type: RecordType, detail: String, preceding: String? = nil, attachments: [String]? = nil, threadRefs: [String]? = nil) {
+    init(type: RecordType, detail: String, preceding: String? = nil, attachments: [AttachmentRef]? = nil, threadRefs: [String]? = nil) {
         self.uuid = UUID().uuidString
         
         // 格式化时间为 YYYYMMdd_HHmmss (24小时制)
@@ -53,10 +150,11 @@ struct Record: Codable, Identifiable {
         self.preceding = preceding
         self.attachments = attachments
         self.threadRefs = threadRefs
+        self.legacyImageAttachmentIDs = nil
     }
     
     /// 使用自定义时间创建记录
-    init(type: RecordType, detail: String, customDate: Date, preceding: String? = nil, attachments: [String]? = nil, threadRefs: [String]? = nil) {
+    init(type: RecordType, detail: String, customDate: Date, preceding: String? = nil, attachments: [AttachmentRef]? = nil, threadRefs: [String]? = nil) {
         self.uuid = UUID().uuidString
         
         // 格式化自定义时间为 YYYYMMdd_HHmmss (24小时制)
@@ -70,10 +168,11 @@ struct Record: Codable, Identifiable {
         self.preceding = preceding
         self.attachments = attachments
         self.threadRefs = threadRefs
+        self.legacyImageAttachmentIDs = nil
     }
     
     /// 使用既有 uuid/time 初始化记录（编辑场景）
-    init(uuid: String, time: String, type: RecordType, detail: String, preceding: String? = nil, attachments: [String]? = nil, threadRefs: [String]? = nil) {
+    init(uuid: String, time: String, type: RecordType, detail: String, preceding: String? = nil, attachments: [AttachmentRef]? = nil, threadRefs: [String]? = nil) {
         self.uuid = uuid
         self.time = time
         self.type = type
@@ -81,6 +180,7 @@ struct Record: Codable, Identifiable {
         self.preceding = preceding
         self.attachments = attachments
         self.threadRefs = threadRefs
+        self.legacyImageAttachmentIDs = nil
     }
     
     /// 转换为JSON字符串，末尾添加;分隔符
@@ -179,6 +279,78 @@ class RecordFileWriter {
             return .success(timestamp)
         } catch {
             Debugger.error("🖼️ 保存图片失败: \(error.localizedDescription)")
+            return .failure(.writeFailed(error))
+        }
+    }
+
+    /// 保存视频到选定文件夹下的 vid 子目录（仅复制，不生成缩略图）
+    /// - Parameters:
+    ///   - sourceURL: PHPicker 提供的临时视频文件 URL
+    ///   - timestamp: 作为视频ID与文件名（yyyyMMdd_HHmmss）
+    /// - Returns: 成功返回结构化附件引用（kind=.video），失败返回错误
+    static func saveVideo(from sourceURL: URL, timestamp: String) -> Result<AttachmentRef, RecordError> {
+        guard let folderURL = Config.shared.getAccessibleFolderURL() else {
+            Debugger.error("🎞️ 无法获取文件夹URL")
+            return .failure(.writeFailed(NSError(domain: "RecordFileWriter", code: -21, userInfo: [NSLocalizedDescriptionKey: "无法获取文件夹访问权限"])))
+        }
+
+        let didStartAccessing = folderURL.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccessing {
+                folderURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let fm = FileManager.default
+        let vidFolderURL = folderURL.appendingPathComponent("vid")
+        let extRaw = sourceURL.pathExtension
+        let ext = extRaw.isEmpty ? "mov" : extRaw.lowercased()
+        let destURL = vidFolderURL.appendingPathComponent("\(timestamp).\(ext)")
+
+        do {
+            if !fm.fileExists(atPath: vidFolderURL.path) {
+                try fm.createDirectory(at: vidFolderURL, withIntermediateDirectories: true, attributes: nil)
+                Debugger.success("🎞️ vid 文件夹创建成功")
+            }
+
+            // 若目标已存在，先删除（容错）
+            if fm.fileExists(atPath: destURL.path) {
+                try fm.removeItem(at: destURL)
+            }
+
+            try fm.copyItem(at: sourceURL, to: destURL)
+            Debugger.success("🎞️ 视频保存成功: \(destURL.lastPathComponent)")
+            return .success(.video(id: timestamp, ext: ext))
+        } catch {
+            Debugger.error("🎞️ 保存视频失败: \(error.localizedDescription)")
+            return .failure(.writeFailed(error))
+        }
+    }
+
+    /// 删除视频原件（vid/<id>.<ext>）
+    static func deleteVideo(id: String, ext: String) -> Result<Void, RecordError> {
+        guard let folderURL = Config.shared.getAccessibleFolderURL() else {
+            Debugger.error("🎞️ 无法获取文件夹URL")
+            return .failure(.writeFailed(NSError(domain: "RecordFileWriter", code: -22, userInfo: [NSLocalizedDescriptionKey: "无法获取文件夹访问权限"])))
+        }
+
+        let didStartAccessing = folderURL.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccessing {
+                folderURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let fm = FileManager.default
+        let url = folderURL.appendingPathComponent("vid/\(id).\(ext)")
+        do {
+            if fm.fileExists(atPath: url.path) {
+                try fm.removeItem(at: url)
+            }
+            Debugger.success("🎞️ 视频删除成功: \(url.lastPathComponent)")
+            return .success(())
+        } catch {
+            Debugger.error("🎞️ 删除视频失败: \(error.localizedDescription)")
             return .failure(.writeFailed(error))
         }
     }
