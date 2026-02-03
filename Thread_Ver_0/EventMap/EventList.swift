@@ -1359,8 +1359,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         return indentPx / s  // 屏幕像素语义 -> 世界单位
     }
 
-    /// 以“thread 泳道竖线”为起点，卡片左边到泳道的固定间距（屏幕像素语义）
-    /// - 仅在缩小（scale<1）且开始缩进时生效；正常 100% 不引入额外左空白
+    /// 以“thread 泳道竖线”为起点，泳道线与卡片左边之间的固定间距（屏幕像素语义）
+    /// - 仅在缩小（scale<1）且开始缩进时生效；正常 100% 不引入额外间距
     private func laneToCardGapWorld() -> CGFloat {
         let s = max(zoomScale, 0.0001)
         if s >= 0.999 { return 0 }
@@ -1372,8 +1372,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         let perLevel = indentWorldPerLevel()
         if perLevel <= 0.0001 { return 0 }
         let level = levelByRecordIndex[recordIndex] ?? 0
-        // 语义：泳道竖线是 thread 的左侧起点；卡片在其右侧保持固定 gap
-        return CGFloat(level) * perLevel + laneToCardGapWorld()
+        // 语义：卡片位置只由 level 缩进决定；lane→card 的 gap 通过“泳道线左移”实现（见 draw(_:) laneX）
+        return CGFloat(level) * perLevel
     }
 
     private func contentWorldWidth() -> CGFloat {
@@ -1382,7 +1382,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         let maxLevel = levelByRecordIndex.values.max() ?? 0
         let perLevel = indentWorldPerLevel()
         if perLevel <= 0.0001 { return viewportW }
-        return viewportW + CGFloat(maxLevel) * perLevel + laneToCardGapWorld()
+        // 卡片 content 的宽度不再包含 lane→card gap（gap 由泳道线左移体现，不占用 content 宽度）
+        return viewportW + CGFloat(maxLevel) * perLevel
     }
     
     /// 根据 records 原始索引计算其“内容区”中的 rect（非 pinned 情况）
@@ -2791,8 +2792,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             
             func laneX(for threadUUID: String) -> CGFloat? {
                 guard let lvl = levelByThreadUUID[threadUUID] else { return nil }
-                // 语义：竖线就是 thread 的左侧起点（泳道），因此不再向左做 inset 偏移
-                let raw = drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel
+                // 语义：lane→card gap 通过“泳道线左移”实现，卡片不再整体右推
+                let raw = drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel - laneToCardGapWorld()
                 return max(drawingBounds.minX + minVisibleMarginW, raw)
             }
             
@@ -3679,7 +3680,8 @@ class EventListDrawViewMac: NSView {
         let perLevel = indentWorldPerLevel()
         if perLevel <= 0.0001 { return 0 }
         let level = levelByRecordIndex[recordIndex] ?? 0
-        return CGFloat(level) * perLevel + laneToCardGapWorld()
+        // card 只做 level 缩进；lane→card gap 通过泳道线左移实现（见 draw(_:) 的 laneX）
+        return CGFloat(level) * perLevel
     }
 
     private func contentWorldWidth() -> CGFloat {
@@ -3688,7 +3690,7 @@ class EventListDrawViewMac: NSView {
         let maxLevel = levelByRecordIndex.values.max() ?? 0
         let perLevel = indentWorldPerLevel()
         if perLevel <= 0.0001 { return viewportW }
-        return viewportW + CGFloat(maxLevel) * perLevel + laneToCardGapWorld()
+        return viewportW + CGFloat(maxLevel) * perLevel
     }
 
     private func laneToCardGapWorld() -> CGFloat {
@@ -5033,7 +5035,8 @@ class EventListDrawViewMac: NSView {
             
             func laneX(for threadUUID: String) -> CGFloat? {
                 guard let lvl = levelByThreadUUID[threadUUID] else { return nil }
-                let raw = drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel
+                // lane→card gap：泳道线左移，卡片不整体右推
+                let raw = drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel - laneToCardGapWorld()
                 return max(drawingBounds.minX + minVisibleMarginW, raw)
             }
             
