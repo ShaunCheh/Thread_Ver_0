@@ -40,6 +40,9 @@ struct RecordFormView: View {
     @State private var userAdjustedTime: Bool = false
     // 内部标记：避免程序性修改selectedDate时被判定为用户修改
     @State private var isProgrammaticDateChange: Bool = false
+
+    // 缩略图策略（运行时可切换；默认 onDemandC）
+    @AppStorage(ThumbnailPolicyMode.userDefaultsKey) private var thumbnailModeRaw: String = ThumbnailPolicyMode.onDemandC.rawValue
     
     var body: some View {
         VStack(spacing: 20) {
@@ -325,22 +328,20 @@ struct RecordFormView: View {
                 
                 // 图片附件预览栏
                 if !imageAttachments.isEmpty {
+                    let mode = ThumbnailPolicyMode(rawValue: thumbnailModeRaw) ?? .onDemandC
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(Array(imageAttachments.indices), id: \.self) { index in
-                                RoundedRectangle(cornerRadius: 8)
-                                    .fill(Color.gray.opacity(0.3))
-                                    .frame(width: 60, height: 60)
-                                    .overlay(
-                                        Image(systemName: "photo")
-                                            .foregroundColor(.gray)
-                                    )
-                                    .onTapGesture {
-                                        let imageId = imageAttachments[index]
-                                        Debugger.log("🖼️ 点击图片索引: \(index), ID: \(imageId)")
-                                        previewImageItem = ImagePreviewItem(id: imageId, imageIds: imageAttachments, index: index)
-                                        Debugger.log("🖼️ 设置 previewImageItem")
-                                    }
+                                let imageId = imageAttachments[index]
+                                AttachmentThumbnailCell(
+                                    imageId: imageId,
+                                    size: 60,
+                                    mode: mode
+                                ) {
+                                    Debugger.log("🖼️ 点击图片索引: \(index), ID: \(imageId)")
+                                    previewImageItem = ImagePreviewItem(id: imageId, imageIds: imageAttachments, index: index)
+                                    Debugger.log("🖼️ 设置 previewImageItem")
+                                }
                             }
                         }
                         .padding(.vertical, 4)
@@ -427,9 +428,10 @@ struct RecordFormView: View {
         // 生成时间戳（粘贴时的时间）
         let pasteTimestamp = formatDateToRecordTime(Date())
         Debugger.log("🖼️ 粘贴时间戳: \(pasteTimestamp)")
-        
-        // 保存图片
-        let result = RecordFileWriter.saveImage(imageData, timestamp: pasteTimestamp)
+
+        // 保存图片（并按策略生成/读取缩略图）
+        let mode = ThumbnailPolicyMode(rawValue: thumbnailModeRaw) ?? .onDemandC
+        let result = ImageAttachmentService.shared.savePastedImage(imageData: imageData, timestamp: pasteTimestamp, mode: mode)
         
         switch result {
         case .success(let imageId):
@@ -491,9 +493,10 @@ struct RecordFormView: View {
         // 生成时间戳（粘贴时的时间）
         let pasteTimestamp = formatDateToRecordTime(Date())
         Debugger.log("🖼️ 粘贴时间戳: \(pasteTimestamp)")
-        
-        // 保存图片
-        let result = RecordFileWriter.saveImage(imageData, timestamp: pasteTimestamp)
+
+        // 保存图片（并按策略生成/读取缩略图）
+        let mode = ThumbnailPolicyMode(rawValue: thumbnailModeRaw) ?? .onDemandC
+        let result = ImageAttachmentService.shared.savePastedImage(imageData: imageData, timestamp: pasteTimestamp, mode: mode)
         
         switch result {
         case .success(let imageId):
@@ -546,14 +549,30 @@ struct RecordFormView: View {
                 return
             }
             
-            Debugger.log("🖼️ 图片数据大小: \(imageData.count) 字节")
+            #if os(macOS)
+            // 统一落盘为 PNG：避免“内容是jpeg但文件名后缀是png”导致后续处理不一致
+            let imageDataToSave: Data
+            if let nsImage = NSImage(data: imageData),
+               let tiffData = nsImage.tiffRepresentation,
+               let bitmapRep = NSBitmapImageRep(data: tiffData),
+               let pngData = bitmapRep.representation(using: .png, properties: [:]) {
+                imageDataToSave = pngData
+            } else {
+                imageDataToSave = imageData
+            }
+            #else
+            let imageDataToSave = imageData
+            #endif
+
+            Debugger.log("🖼️ 图片数据大小: \(imageDataToSave.count) 字节")
             
             // 生成时间戳（粘贴时的时间）
             let pasteTimestamp = formatDateToRecordTime(Date())
             Debugger.log("🖼️ 粘贴时间戳: \(pasteTimestamp)")
-            
-            // 保存图片
-            let result = RecordFileWriter.saveImage(imageData, timestamp: pasteTimestamp)
+
+            // 保存图片（并按策略生成/读取缩略图）
+            let mode = ThumbnailPolicyMode(rawValue: self.thumbnailModeRaw) ?? .onDemandC
+            let result = ImageAttachmentService.shared.savePastedImage(imageData: imageDataToSave, timestamp: pasteTimestamp, mode: mode)
             
             DispatchQueue.main.async {
                 switch result {
@@ -804,32 +823,12 @@ struct RecordFormView: View {
         
         let imageId = imageAttachments[index]
         Debugger.log("🗑️ 开始删除图片: \(imageId)")
-        
-        // 从文件系统删除图片文件
-        guard let folderURL = Config.shared.getAccessibleFolderURL() else {
-            Debugger.error("🗑️ 无法获取文件夹URL")
-            return
-        }
-        
-        let didStartAccessing = folderURL.startAccessingSecurityScopedResource()
-        defer {
-            if didStartAccessing {
-                folderURL.stopAccessingSecurityScopedResource()
-            }
-        }
-        
-        let imageURL = folderURL.appendingPathComponent("img/\(imageId).png")
-        
-        do {
-            let fileManager = FileManager.default
-            if fileManager.fileExists(atPath: imageURL.path) {
-                try fileManager.removeItem(at: imageURL)
-                Debugger.success("🗑️ 图片文件删除成功: \(imageId).png")
-            } else {
-                Debugger.log("🗑️ 图片文件不存在: \(imageId).png")
-            }
-        } catch {
-            Debugger.error("🗑️ 删除图片文件失败: \(error.localizedDescription)")
+
+        switch ImageAttachmentService.shared.deleteImage(imageId: imageId) {
+        case .success:
+            Debugger.success("🗑️ 图片（含缩略图）删除成功: \(imageId)")
+        case .failure(let error):
+            Debugger.error("🗑️ 删除图片（含缩略图）失败: \(error.localizedDescription)")
         }
         
         // 从附件数组中移除
@@ -838,6 +837,65 @@ struct RecordFormView: View {
         
         // 关闭预览
         previewImageItem = nil
+    }
+}
+
+// MARK: - Attachment Thumbnail Cell (shows aspect-fit thumb)
+
+private struct AttachmentThumbnailCell: View {
+    let imageId: String
+    let size: CGFloat
+    let mode: ThumbnailPolicyMode
+    let onTap: () -> Void
+
+    @State private var img: PlatformImage? = nil
+    @State private var epoch: Int = 0
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color.gray.opacity(0.15))
+
+            if let img {
+                #if os(iOS)
+                Image(uiImage: img)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .padding(6)
+                #elseif os(macOS)
+                Image(nsImage: img)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .padding(6)
+                #endif
+            } else {
+                Image(systemName: "photo")
+                    .foregroundColor(.gray.opacity(0.8))
+            }
+        }
+        .frame(width: size, height: size)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onTap)
+        .onReceive(NotificationCenter.default.publisher(for: .imageThumbnailDidUpdate)) { n in
+            guard let id = n.userInfo?["imageId"] as? String, id == imageId else { return }
+            epoch += 1
+        }
+        .task(id: "\(mode.rawValue)|\(imageId)|\(epoch)") {
+            let maxPixel = Self.maxPixel(for: size)
+            img = await Task.detached(priority: .utility) {
+                ImageThumbnailService.shared.loadThumbnail(imageId: imageId, maxPixel: maxPixel, mode: mode)
+            }.value
+        }
+    }
+
+    private static func maxPixel(for size: CGFloat) -> Int {
+        #if os(iOS)
+        let s = UIScreen.main.scale
+        #elseif os(macOS)
+        let s = NSScreen.main?.backingScaleFactor ?? 2.0
+        #endif
+        // 预览 cell 60x60：给一点冗余，避免细节糊
+        return Int((size * s) * 2.0)
     }
 }
 

@@ -15,6 +15,9 @@ struct RecordEditSheet: View {
     @State private var selectedType: Record.RecordType
     @State private var detailText: String
     @State private var attachments: [String]
+
+    // 缩略图策略（运行时可切换；默认 onDemandC）
+    @AppStorage(ThumbnailPolicyMode.userDefaultsKey) private var thumbnailModeRaw: String = ThumbnailPolicyMode.onDemandC.rawValue
     
     init(record: Record, onDone: @escaping () -> Void) {
         self.record = record
@@ -181,7 +184,8 @@ struct RecordEditSheet: View {
             return
         }
         let timestamp = currentTimestamp()
-        let saveResult = RecordFileWriter.saveImage(pngData, timestamp: timestamp)
+        let mode = ThumbnailPolicyMode(rawValue: thumbnailModeRaw) ?? .onDemandC
+        let saveResult = ImageAttachmentService.shared.savePastedImage(imageData: pngData, timestamp: timestamp, mode: mode)
         switch saveResult {
         case .success(let imageId):
             attachments.append(imageId)
