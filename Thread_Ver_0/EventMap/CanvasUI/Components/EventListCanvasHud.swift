@@ -82,7 +82,14 @@ struct EventListCanvasHud: CanvasUIElement {
         var contentOriginScreen: CGPoint = .zero
         var maxScrollX: CGFloat = 0
 
-        // controls (screen coords)
+        // controls (local coords, used for draw after translate)
+        var threadRectLocal: CGRect = .zero
+        var typeRectLocal: CGRect = .zero
+        var refreshRectLocal: CGRect = .zero
+        var resetRectLocal: CGRect = .zero
+        var percentRectLocal: CGRect = .zero
+
+        // controls (screen coords, used for hitTest + dropdown anchor)
         var threadRect: CGRect = .zero
         var typeRect: CGRect = .zero
         var refreshRect: CGRect = .zero
@@ -134,7 +141,7 @@ struct EventListCanvasHud: CanvasUIElement {
         let scrollX = max(0, min(st.contentScrollX, layout.maxScrollX))
         ctx.cg.translateBy(x: layout.contentOriginScreen.x - scrollX, y: layout.contentOriginScreen.y)
 
-        // draw controls (in content-local screen coords, since we only translated)
+        // draw controls (in local coords, since we translated to local origin)
         drawControls(ctx: ctx, layout: layout, state: st)
 
         ctx.cg.restoreGState()
@@ -423,6 +430,15 @@ struct EventListCanvasHud: CanvasUIElement {
                 height: r.height
             )
         }
+
+        // local rects (draw)
+        l.resetRectLocal = resetRect
+        l.refreshRectLocal = refreshRect
+        l.percentRectLocal = percentRect
+        l.threadRectLocal = threadRect
+        l.typeRectLocal = typeRect
+
+        // screen rects (hit/overlay)
         l.resetRect = map(resetRect)
         l.refreshRect = map(refreshRect)
         l.percentRect = map(percentRect)
@@ -519,17 +535,17 @@ struct EventListCanvasHud: CanvasUIElement {
             return "Type: \(t.rawValue)"
         }
 
-        drawButton(layout.refreshRect, pressed: state.pressedHit == .refresh, title: model.isLoading ? "加载中…" : "刷新", enabled: !model.isLoading)
-        drawButton(layout.resetRect, pressed: state.pressedHit == .reset, title: "复位")
-        drawButton(layout.threadRect, pressed: state.pressedHit == .threadToggle || state.dropdown == .thread, title: threadTitle())
-        drawButton(layout.typeRect, pressed: state.pressedHit == .typeToggle || state.dropdown == .type, title: typeTitle())
+        drawButton(layout.refreshRectLocal, pressed: state.pressedHit == .refresh, title: model.isLoading ? "加载中…" : "刷新", enabled: !model.isLoading)
+        drawButton(layout.resetRectLocal, pressed: state.pressedHit == .reset, title: "复位")
+        drawButton(layout.threadRectLocal, pressed: state.pressedHit == .threadToggle || state.dropdown == .thread, title: threadTitle())
+        drawButton(layout.typeRectLocal, pressed: state.pressedHit == .typeToggle || state.dropdown == .type, title: typeTitle())
 
         let percentText = "\(Int((max(model.zoomScale, 0.0001) * 100).rounded()))%" as NSString
         let attrs: [NSAttributedString.Key: Any] = [
             .font: percentFont,
             .foregroundColor: CanvasUIColor.secondaryLabel
         ]
-        percentText.draw(in: layout.percentRect, withAttributes: attrs)
+        percentText.draw(in: layout.percentRectLocal, withAttributes: attrs)
     }
 
     private func drawDropdownOverlay(ctx: CanvasUIRenderContext, layout: Layout, state: State) {
