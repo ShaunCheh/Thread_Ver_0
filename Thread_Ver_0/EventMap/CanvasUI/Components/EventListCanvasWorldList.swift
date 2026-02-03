@@ -25,6 +25,45 @@ enum EventListCanvasWorldList {
         case macCompact
     }
 
+    private static let decorVisibilityEpsilon: CGFloat = 0.001
+
+    private static func withCenteredScaleAndAlpha(
+        context: CGContext,
+        center: CGPoint,
+        scale: CGFloat,
+        alpha: CGFloat,
+        _ body: () -> Void
+    ) {
+        guard scale > decorVisibilityEpsilon, alpha > decorVisibilityEpsilon else { return }
+        context.saveGState()
+        context.setAlpha(alpha)
+        context.translateBy(x: center.x, y: center.y)
+        context.scaleBy(x: scale, y: scale)
+        context.translateBy(x: -center.x, y: -center.y)
+        body()
+        context.restoreGState()
+    }
+
+    private static func fillScaledCircle(
+        context: CGContext,
+        center: CGPoint,
+        radius: CGFloat,
+        color: CGColor,
+        visibility: CGFloat
+    ) {
+        withCenteredScaleAndAlpha(context: context, center: center, scale: visibility, alpha: visibility) {
+            context.setFillColor(color)
+            context.fillEllipse(
+                in: CGRect(
+                    x: center.x - radius,
+                    y: center.y - radius,
+                    width: radius * 2,
+                    height: radius * 2
+                )
+            )
+        }
+    }
+
     static func drawPinnedOverlays(
         context: CGContext,
         drawingBoundsWorld: CGRect,
@@ -35,6 +74,7 @@ enum EventListCanvasWorldList {
         records: [Record],
         pinnedDecorStyle: RecordDecorStyle,
         anchoredDecorStyle: RecordDecorStyle,
+        decorVisibility: CGFloat,
         pinnedTopRect: (_ recordIndex: Int, _ stackOffset: Int) -> CGRect,
         pinnedBottomRect: (_ recordIndex: Int, _ stackOffset: Int) -> CGRect,
         anchoredRect: (_ recordIndex: Int) -> CGRect
@@ -46,7 +86,7 @@ enum EventListCanvasWorldList {
                 let rect = pinnedTopRect(idx, stackIdx)
                 let record = records[idx]
                 EventEntity.draw(record: record, in: rect, context: context)
-                drawRecordDecor(context: context, itemRect: rect, record: record, style: pinnedDecorStyle)
+                drawRecordDecor(context: context, itemRect: rect, record: record, style: pinnedDecorStyle, decorVisibility: decorVisibility)
             }
         }
 
@@ -57,7 +97,7 @@ enum EventListCanvasWorldList {
                 let rect = pinnedBottomRect(idx, stackIdx)
                 let record = records[idx]
                 EventEntity.draw(record: record, in: rect, context: context)
-                drawRecordDecor(context: context, itemRect: rect, record: record, style: pinnedDecorStyle)
+                drawRecordDecor(context: context, itemRect: rect, record: record, style: pinnedDecorStyle, decorVisibility: decorVisibility)
             }
         }
 
@@ -70,7 +110,7 @@ enum EventListCanvasWorldList {
             let rect = anchoredRect(aIndex)
             let record = records[aIndex]
             EventEntity.draw(record: record, in: rect, context: context)
-            drawRecordDecor(context: context, itemRect: rect, record: record, style: anchoredDecorStyle)
+            drawRecordDecor(context: context, itemRect: rect, record: record, style: anchoredDecorStyle, decorVisibility: decorVisibility)
         }
     }
 
@@ -211,6 +251,7 @@ enum EventListCanvasWorldList {
         displayBaseMinY: [CGFloat],
         dateHeaderHeight: CGFloat,
         recordDecorStyle: RecordDecorStyle,
+        decorVisibility: CGFloat,
         records: [Record],
         indentWorldForRecordIndex: (Int) -> CGFloat,
         contentRectForRecordIndex: (Int, CGRect, CGFloat) -> CGRect?,
@@ -287,7 +328,7 @@ enum EventListCanvasWorldList {
                 let record = records[recordIndex]
                 EventEntity.draw(record: record, in: itemRect, context: context)
 
-                drawRecordDecor(context: context, itemRect: itemRect, record: record, style: recordDecorStyle)
+                drawRecordDecor(context: context, itemRect: itemRect, record: record, style: recordDecorStyle, decorVisibility: decorVisibility)
 
                 visibleCount += 1
             }
@@ -300,8 +341,10 @@ enum EventListCanvasWorldList {
         context: CGContext,
         itemRect: CGRect,
         record: Record,
-        style: RecordDecorStyle
+        style: RecordDecorStyle,
+        decorVisibility: CGFloat
     ) {
+        guard decorVisibility > decorVisibilityEpsilon else { return }
         switch style {
         case .iOSFull:
             let circleRadius: CGFloat = 12
@@ -310,48 +353,62 @@ enum EventListCanvasWorldList {
             let circleCenterY = itemRect.midY
 
             #if os(iOS)
-            context.setFillColor(UIColor.green.cgColor)
+            let green = UIColor.green.cgColor
             #elseif os(macOS)
-            context.setFillColor(NSColor.green.cgColor)
+            let green = NSColor.green.cgColor
             #endif
-            context.fillEllipse(in: CGRect(x: greenCenterX - circleRadius, y: circleCenterY - circleRadius, width: circleRadius * 2, height: circleRadius * 2))
+            let greenCenter = CGPoint(x: greenCenterX, y: circleCenterY)
+            fillScaledCircle(context: context, center: greenCenter, radius: circleRadius, color: green, visibility: decorVisibility)
 
             #if os(iOS)
-            context.setFillColor(UIColor.red.cgColor)
+            let red = UIColor.red.cgColor
             #elseif os(macOS)
-            context.setFillColor(NSColor.red.cgColor)
+            let red = NSColor.red.cgColor
             #endif
             let redCenterX = greenCenterX - (2 * circleRadius + spacing)
-            context.fillEllipse(in: CGRect(x: redCenterX - circleRadius, y: circleCenterY - circleRadius, width: circleRadius * 2, height: circleRadius * 2))
+            let redCenter = CGPoint(x: redCenterX, y: circleCenterY)
+            fillScaledCircle(context: context, center: redCenter, radius: circleRadius, color: red, visibility: decorVisibility)
 
             #if os(iOS)
-            context.setFillColor(UIColor.orange.cgColor)
+            let orange = UIColor.orange.cgColor
             #elseif os(macOS)
-            context.setFillColor(NSColor.orange.cgColor)
+            let orange = NSColor.orange.cgColor
             #endif
             let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
-            context.fillEllipse(in: CGRect(x: orangeCenterX - circleRadius, y: circleCenterY - circleRadius, width: circleRadius * 2, height: circleRadius * 2))
+            let orangeCenter = CGPoint(x: orangeCenterX, y: circleCenterY)
+            fillScaledCircle(context: context, center: orangeCenter, radius: circleRadius, color: orange, visibility: decorVisibility)
 
             if let attachments = record.attachments, !attachments.isEmpty {
                 let blueCenterX = orangeCenterX - (2 * circleRadius + spacing)
                 #if os(iOS)
-                context.setFillColor(UIColor.systemBlue.cgColor)
+                let blue = UIColor.systemBlue.cgColor
                 #elseif os(macOS)
-                context.setFillColor(NSColor.systemBlue.cgColor)
+                let blue = NSColor.systemBlue.cgColor
                 #endif
-                context.fillEllipse(in: CGRect(x: blueCenterX - circleRadius, y: circleCenterY - circleRadius, width: circleRadius * 2, height: circleRadius * 2))
+                let blueCenter = CGPoint(x: blueCenterX, y: circleCenterY)
+                withCenteredScaleAndAlpha(context: context, center: blueCenter, scale: decorVisibility, alpha: decorVisibility) {
+                    context.setFillColor(blue)
+                    context.fillEllipse(
+                        in: CGRect(
+                            x: blueCenterX - circleRadius,
+                            y: circleCenterY - circleRadius,
+                            width: circleRadius * 2,
+                            height: circleRadius * 2
+                        )
+                    )
 
-                let countText = "\(attachments.count)" as NSString
-                #if os(iOS)
-                let font = UIFont.systemFont(ofSize: circleRadius * 1.0, weight: .bold)
-                let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.white]
-                #elseif os(macOS)
-                let font = NSFont.systemFont(ofSize: circleRadius * 1.0, weight: .bold)
-                let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
-                #endif
-                let size = countText.size(withAttributes: attrs)
-                let textRect = CGRect(x: blueCenterX - size.width / 2, y: circleCenterY - size.height / 2, width: size.width, height: size.height)
-                countText.draw(in: textRect, withAttributes: attrs)
+                    let countText = "\(attachments.count)" as NSString
+                    #if os(iOS)
+                    let font = UIFont.systemFont(ofSize: circleRadius * 1.0, weight: .bold)
+                    let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.white]
+                    #elseif os(macOS)
+                    let font = NSFont.systemFont(ofSize: circleRadius * 1.0, weight: .bold)
+                    let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
+                    #endif
+                    let size = countText.size(withAttributes: attrs)
+                    let textRect = CGRect(x: blueCenterX - size.width / 2, y: circleCenterY - size.height / 2, width: size.width, height: size.height)
+                    countText.draw(in: textRect, withAttributes: attrs)
+                }
             }
 
         case .iOSAnchored:
@@ -361,65 +418,78 @@ enum EventListCanvasWorldList {
             let circleCenterY = itemRect.midY
 
             #if os(iOS)
-            context.setFillColor(UIColor.green.cgColor)
+            let green = UIColor.green.cgColor
             #elseif os(macOS)
-            context.setFillColor(NSColor.green.cgColor)
+            let green = NSColor.green.cgColor
             #endif
-            context.fillEllipse(in: CGRect(x: greenCenterX - circleRadius, y: circleCenterY - circleRadius, width: circleRadius * 2, height: circleRadius * 2))
+            let greenCenter = CGPoint(x: greenCenterX, y: circleCenterY)
+            fillScaledCircle(context: context, center: greenCenter, radius: circleRadius, color: green, visibility: decorVisibility)
 
             #if os(iOS)
-            context.setFillColor(UIColor.red.cgColor)
+            let red = UIColor.red.cgColor
             #elseif os(macOS)
-            context.setFillColor(NSColor.red.cgColor)
+            let red = NSColor.red.cgColor
             #endif
             let redCenterX = greenCenterX - (2 * circleRadius + spacing)
-            context.fillEllipse(in: CGRect(x: redCenterX - circleRadius, y: circleCenterY - circleRadius, width: circleRadius * 2, height: circleRadius * 2))
+            let redCenter = CGPoint(x: redCenterX, y: circleCenterY)
+            fillScaledCircle(context: context, center: redCenter, radius: circleRadius, color: red, visibility: decorVisibility)
 
             if let attachments = record.attachments, !attachments.isEmpty {
                 let blueCenterX = redCenterX - (2 * circleRadius + spacing)
                 #if os(iOS)
-                context.setFillColor(UIColor.systemBlue.cgColor)
+                let blue = UIColor.systemBlue.cgColor
                 #elseif os(macOS)
-                context.setFillColor(NSColor.systemBlue.cgColor)
+                let blue = NSColor.systemBlue.cgColor
                 #endif
-                context.fillEllipse(in: CGRect(x: blueCenterX - circleRadius, y: circleCenterY - circleRadius, width: circleRadius * 2, height: circleRadius * 2))
+                let blueCenter = CGPoint(x: blueCenterX, y: circleCenterY)
+                withCenteredScaleAndAlpha(context: context, center: blueCenter, scale: decorVisibility, alpha: decorVisibility) {
+                    context.setFillColor(blue)
+                    context.fillEllipse(
+                        in: CGRect(
+                            x: blueCenterX - circleRadius,
+                            y: circleCenterY - circleRadius,
+                            width: circleRadius * 2,
+                            height: circleRadius * 2
+                        )
+                    )
 
-                let countText = "\(attachments.count)" as NSString
-                #if os(iOS)
-                let font = UIFont.systemFont(ofSize: circleRadius * 1.0, weight: .bold)
-                let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.white]
-                #elseif os(macOS)
-                let font = NSFont.systemFont(ofSize: circleRadius * 1.0, weight: .bold)
-                let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
-                #endif
-                let size = countText.size(withAttributes: attrs)
-                let textRect = CGRect(x: blueCenterX - size.width / 2, y: circleCenterY - size.height / 2, width: size.width, height: size.height)
-                countText.draw(in: textRect, withAttributes: attrs)
+                    let countText = "\(attachments.count)" as NSString
+                    #if os(iOS)
+                    let font = UIFont.systemFont(ofSize: circleRadius * 1.0, weight: .bold)
+                    let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.white]
+                    #elseif os(macOS)
+                    let font = NSFont.systemFont(ofSize: circleRadius * 1.0, weight: .bold)
+                    let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
+                    #endif
+                    let size = countText.size(withAttributes: attrs)
+                    let textRect = CGRect(x: blueCenterX - size.width / 2, y: circleCenterY - size.height / 2, width: size.width, height: size.height)
+                    countText.draw(in: textRect, withAttributes: attrs)
+                }
             }
 
         case .macCompact:
             let circleRadius: CGFloat = 6
             let circleCenterX = itemRect.maxX - circleRadius - 8
             let circleCenterY = itemRect.midY
-            let circleRect = CGRect(x: circleCenterX - circleRadius, y: circleCenterY - circleRadius, width: circleRadius * 2, height: circleRadius * 2)
 
             #if os(iOS)
-            context.setFillColor(UIColor.green.cgColor)
+            let green = UIColor.green.cgColor
             #elseif os(macOS)
-            context.setFillColor(NSColor.green.cgColor)
+            let green = NSColor.green.cgColor
             #endif
-            context.fillEllipse(in: circleRect)
+            let greenCenter = CGPoint(x: circleCenterX, y: circleCenterY)
+            fillScaledCircle(context: context, center: greenCenter, radius: circleRadius, color: green, visibility: decorVisibility)
 
             if let attachments = record.attachments, !attachments.isEmpty {
                 let spacing: CGFloat = 4
                 let blueCenterX = circleCenterX - (2 * circleRadius + spacing)
-                let blueCircleRect = CGRect(x: blueCenterX - circleRadius, y: circleCenterY - circleRadius, width: circleRadius * 2, height: circleRadius * 2)
                 #if os(iOS)
-                context.setFillColor(UIColor.systemBlue.cgColor)
+                let blue = UIColor.systemBlue.cgColor
                 #elseif os(macOS)
-                context.setFillColor(NSColor.systemBlue.cgColor)
+                let blue = NSColor.systemBlue.cgColor
                 #endif
-                context.fillEllipse(in: blueCircleRect)
+                let blueCenter = CGPoint(x: blueCenterX, y: circleCenterY)
+                fillScaledCircle(context: context, center: blueCenter, radius: circleRadius, color: blue, visibility: decorVisibility)
             }
         }
     }

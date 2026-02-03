@@ -23,6 +23,22 @@ struct EventListCamera: Equatable {
     static let `default` = EventListCamera(scale: 1.0, offset: .zero)
 }
 
+fileprivate let eventListDecorVisibilityEpsilon: CGFloat = 0.001
+
+/// 圆圈装饰可见度：1=完全显示，0=完全隐藏（用于“缩放<100% 时圆圈消失”）
+/// - 当 zoomScale < 1.0：开始淡出并以圆心缩小
+/// - fadeEnd: 缩小到该比例后认为完全消失（越接近 1.0，越“刚开始缩放就消失”）
+fileprivate func eventListDecorVisibility(zoomScale: CGFloat, fadeEnd: CGFloat = 0.995) -> CGFloat {
+    let fadeStart: CGFloat = 1.0
+    let s = max(0.0001, zoomScale)
+    if s >= fadeStart { return 1.0 }
+    if s <= fadeEnd { return 0.0 }
+    let t = (s - fadeEnd) / (fadeStart - fadeEnd) // 0..1
+    let x = max(0.0, min(1.0, t))
+    // smoothstep: 平滑淡出曲线（避免突兀）
+    return x * x * (3 - 2 * x)
+}
+
 /// EventList - 自绘制的列表视图组件
 /// 使用 ViewRepresentable 包装原生视图，一次性绘制所有 EventEntity
 struct EventList: View {
@@ -1554,6 +1570,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     
     /// 检测点击位置是否在某个绿色圆圈上
     private func checkCircleTap(at point: CGPoint) -> Int? {
+        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         let drawingWidth = customWidth ?? bounds.width
         let listH = viewportScreenSize().height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listH)
@@ -1622,6 +1639,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
 
     /// 检测点击位置是否在某个红色圆圈上
     private func checkRedCircleTap(at point: CGPoint) -> Int? {
+        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         let drawingWidth = customWidth ?? bounds.width
         let listH = viewportScreenSize().height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listH)
@@ -1699,6 +1717,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     
     /// 检测点击位置是否在某个橙色圆圈上（编辑）
     private func checkEditCircleTap(at point: CGPoint) -> Int? {
+        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         let drawingWidth = customWidth ?? bounds.width
         let listH = viewportScreenSize().height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listH)
@@ -1775,6 +1794,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// 检测点击位置是否在某个蓝色圆圈上（用于图片预览）
     /// - Returns: record索引，如果点击到蓝色圆圈
     private func checkBlueCircleTap(at point: CGPoint) -> Int? {
+        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         let drawingWidth = customWidth ?? bounds.width
         let listH = viewportScreenSize().height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listH)
@@ -2082,6 +2102,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
 
     /// 计算圆圈中心位置，用于绘制连线
     private func circleCenter(for index: Int, in drawingBounds: CGRect) -> CGPoint? {
+        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         guard index >= 0 && index < records.count else { return nil }
         guard let u = uuidForIndex(index) else { return nil }
         // 顶部堆叠位置优先
@@ -2898,6 +2919,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             context.restoreGState()
         }
         
+        let decorV = eventListDecorVisibility(zoomScale: zoomScale)
+
         // 虚拟化渲染统计（抽离为 CanvasUI world 组件）
         let stat = EventListCanvasWorldList.drawVisibleItems(
             context: context,
@@ -2908,6 +2931,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             displayBaseMinY: displayBaseMinY,
             dateHeaderHeight: dateHeaderHeight,
             recordDecorStyle: .iOSFull,
+            decorVisibility: decorV,
             records: records,
             indentWorldForRecordIndex: { indentWorld(for: $0) },
             contentRectForRecordIndex: { idx, b, off in contentRectForRecordIndex(idx, in: b, offset: off) },
@@ -2930,6 +2954,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             records: records,
             pinnedDecorStyle: .iOSFull,
             anchoredDecorStyle: .iOSAnchored,
+            decorVisibility: decorV,
             pinnedTopRect: { self.anchoredPinnedRect(in: drawingBounds, recordIndex: $0, stackOffset: $1) },
             pinnedBottomRect: { self.anchoredPinnedRectBottom(in: drawingBounds, recordIndex: $0, stackOffset: $1) },
             anchoredRect: { self.anchoredPinnedRect(in: drawingBounds, recordIndex: $0) }
@@ -2942,7 +2967,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         let overlayScrollingRect: (Int) -> CGRect? = { self.contentRectForRecordIndex($0, in: drawingBounds, offset: self.contentOffset) }
 
         // 绘制圆圈连线，显示锁定触摸与圆圈的关联（仅绿色圆圈拖拽时）
-        if !circleLineStates.isEmpty {
+        if decorV > eventListDecorVisibilityEpsilon && !circleLineStates.isEmpty {
             let dragStates: [(circleRecordUUID: String, touchPoint: CGPoint)] = circleLineStates.values.map { ($0.circleRecordUUID, $0.touchPoint) }
             let segments = EventListCanvasWorldList.circleDragSegments(
                 states: dragStates,
@@ -2959,7 +2984,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         }
 
         // 高亮A：绿色圆圈拖拽时，触点进入的行用浅红色覆盖
-        if !circleLineStates.isEmpty {
+        if decorV > eventListDecorVisibilityEpsilon && !circleLineStates.isEmpty {
             let dragStates: [(circleRecordUUID: String, touchPoint: CGPoint)] = circleLineStates.values.map { ($0.circleRecordUUID, $0.touchPoint) }
             var highlightIndices = EventListCanvasWorldList.circleDragHighlightIndices(
                 states: dragStates,
@@ -3942,6 +3967,7 @@ class EventListDrawViewMac: NSView {
     }
 
     private func circleCenter(for index: Int, in drawingBounds: CGRect) -> CGPoint? {
+        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         guard index >= 0 && index < records.count else { return nil }
         guard let u = uuidForIndex(index) else { return nil }
         let circleRadius: CGFloat = 12
@@ -4024,6 +4050,7 @@ class EventListDrawViewMac: NSView {
 
     /// 检测点击位置是否在某个绿色圆圈上
     private func checkCircleTap(at point: CGPoint) -> Int? {
+        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         if point.y < listViewportTopYScreen() { return nil }
         let drawingWidth = customWidth ?? bounds.width
         let listH = viewportScreenSize().height
@@ -4089,6 +4116,7 @@ class EventListDrawViewMac: NSView {
 
     /// 检测点击位置是否在某个红色圆圈上
     private func checkRedCircleTap(at point: CGPoint) -> Int? {
+        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         if point.y < listViewportTopYScreen() { return nil }
         let drawingWidth = customWidth ?? bounds.width
         let listH = viewportScreenSize().height
@@ -4159,6 +4187,7 @@ class EventListDrawViewMac: NSView {
 
     /// 检测点击位置是否在某个橙色圆圈上（编辑）
     private func checkEditCircleTap(at point: CGPoint) -> Int? {
+        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         if point.y < listViewportTopYScreen() { return nil }
         let drawingWidth = customWidth ?? bounds.width
         let listH = viewportScreenSize().height
@@ -4233,6 +4262,7 @@ class EventListDrawViewMac: NSView {
 
     /// 检测点击位置是否在某个蓝色圆圈上（用于图片预览）
     private func checkBlueCircleTap(at point: CGPoint) -> Int? {
+        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         if point.y < listViewportTopYScreen() { return nil }
         let drawingWidth = customWidth ?? bounds.width
         let listH = viewportScreenSize().height
@@ -5122,6 +5152,8 @@ class EventListDrawViewMac: NSView {
             context.restoreGState()
         }
         
+        let decorV = eventListDecorVisibility(zoomScale: zoomScale)
+
         // 虚拟化渲染统计（抽离为 CanvasUI world 组件）
         let stat = EventListCanvasWorldList.drawVisibleItems(
             context: context,
@@ -5132,6 +5164,7 @@ class EventListDrawViewMac: NSView {
             displayBaseMinY: displayBaseMinY,
             dateHeaderHeight: dateHeaderHeight,
             recordDecorStyle: .iOSFull,
+            decorVisibility: decorV,
             records: records,
             indentWorldForRecordIndex: { indentWorld(for: $0) },
             contentRectForRecordIndex: { idx, b, off in contentRectForRecordIndex(idx, in: b, offset: off) },
@@ -5154,6 +5187,7 @@ class EventListDrawViewMac: NSView {
             records: records,
             pinnedDecorStyle: .iOSFull,
             anchoredDecorStyle: .iOSAnchored,
+            decorVisibility: decorV,
             pinnedTopRect: { anchoredPinnedRect(in: drawingBounds, recordIndex: $0, stackOffset: $1) },
             pinnedBottomRect: { anchoredPinnedRectBottom(in: drawingBounds, recordIndex: $0, stackOffset: $1) },
             anchoredRect: { anchoredPinnedRect(in: drawingBounds, recordIndex: $0) }
@@ -5166,7 +5200,7 @@ class EventListDrawViewMac: NSView {
         let overlayScrollingRect: (Int) -> CGRect? = { contentRectForRecordIndex($0, in: drawingBounds, offset: contentOffset) }
 
         // 绘制圆圈连线（绿圈拖拽）
-        if !circleLineStates.isEmpty {
+        if decorV > eventListDecorVisibilityEpsilon && !circleLineStates.isEmpty {
             let dragStates: [(circleRecordUUID: String, touchPoint: CGPoint)] = circleLineStates.values.map { ($0.circleRecordUUID, $0.touchPoint) }
             let segments = EventListCanvasWorldList.circleDragSegments(
                 states: dragStates,
@@ -5183,7 +5217,7 @@ class EventListDrawViewMac: NSView {
         }
 
         // 高亮A：绿圈拖拽触点进入的行（红色）
-        if !circleLineStates.isEmpty {
+        if decorV > eventListDecorVisibilityEpsilon && !circleLineStates.isEmpty {
             let dragStates: [(circleRecordUUID: String, touchPoint: CGPoint)] = circleLineStates.values.map { ($0.circleRecordUUID, $0.touchPoint) }
             var highlightIndices = EventListCanvasWorldList.circleDragHighlightIndices(
                 states: dragStates,
