@@ -85,7 +85,10 @@ enum EventListCanvasWorldList {
                 guard idx >= 0, idx < records.count else { continue }
                 let rect = pinnedTopRect(idx, stackIdx)
                 let record = records[idx]
-                EventEntity.draw(record: record, in: rect, context: context)
+                // 方案C：背景随缩放开始染色；进度与圆圈 fadeEnd 同步（t=1-decorVisibility）
+                let tintProgress = max(0, min(1, 1 - decorVisibility))
+                EventEntity.drawBackground(record: record, in: rect, context: context, tintProgress: tintProgress)
+                EventEntity.drawContent(record: record, in: rect, context: context, dateHeader: nil)
                 drawRecordDecor(context: context, itemRect: rect, record: record, style: pinnedDecorStyle, decorVisibility: decorVisibility)
             }
         }
@@ -96,7 +99,10 @@ enum EventListCanvasWorldList {
                 guard idx >= 0, idx < records.count else { continue }
                 let rect = pinnedBottomRect(idx, stackIdx)
                 let record = records[idx]
-                EventEntity.draw(record: record, in: rect, context: context)
+                // 方案C：背景随缩放开始染色；进度与圆圈 fadeEnd 同步（t=1-decorVisibility）
+                let tintProgress = max(0, min(1, 1 - decorVisibility))
+                EventEntity.drawBackground(record: record, in: rect, context: context, tintProgress: tintProgress)
+                EventEntity.drawContent(record: record, in: rect, context: context, dateHeader: nil)
                 drawRecordDecor(context: context, itemRect: rect, record: record, style: pinnedDecorStyle, decorVisibility: decorVisibility)
             }
         }
@@ -109,7 +115,10 @@ enum EventListCanvasWorldList {
            !pinnedBottomIndices.contains(aIndex) {
             let rect = anchoredRect(aIndex)
             let record = records[aIndex]
-            EventEntity.draw(record: record, in: rect, context: context)
+            // 方案C：背景随缩放开始染色；进度与圆圈 fadeEnd 同步（t=1-decorVisibility）
+            let tintProgress = max(0, min(1, 1 - decorVisibility))
+            EventEntity.drawBackground(record: record, in: rect, context: context, tintProgress: tintProgress)
+            EventEntity.drawContent(record: record, in: rect, context: context, dateHeader: nil)
             drawRecordDecor(context: context, itemRect: rect, record: record, style: anchoredDecorStyle, decorVisibility: decorVisibility)
         }
     }
@@ -326,7 +335,10 @@ enum EventListCanvasWorldList {
 
                 guard recordIndex >= 0, recordIndex < records.count else { continue }
                 let record = records[recordIndex]
-                EventEntity.draw(record: record, in: itemRect, context: context)
+                // 方案C：背景层/内容层拆分。背景随缩放开始染色，与圆圈 fadeEnd 使用同一 decorVisibility 映射。
+                let tintProgress = max(0, min(1, 1 - decorVisibility))
+                EventEntity.drawBackground(record: record, in: itemRect, context: context, tintProgress: tintProgress)
+                EventEntity.drawContent(record: record, in: itemRect, context: context, dateHeader: nil)
 
                 drawRecordDecor(context: context, itemRect: itemRect, record: record, style: recordDecorStyle, decorVisibility: decorVisibility)
 

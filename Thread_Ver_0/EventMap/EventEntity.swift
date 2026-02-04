@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import CoreGraphics
 
 #if os(iOS)
 import UIKit
@@ -51,37 +52,109 @@ class EventEntity {
     ///   - dateHeader: 若不为 nil，则在卡片顶部绘制一行日期文本（用于“按日期分组”的视觉分割）
     static func draw(record: Record, in rect: CGRect, context: CGContext, dateHeader: String?) {
         #if os(iOS)
-        drawIOS(record: record, in: rect, context: context, dateHeader: dateHeader)
+        // 旧 API：保持默认灰底（不随缩放染色）
+        drawBackground(record: record, in: rect, context: context, tintProgress: 0)
+        drawContent(record: record, in: rect, context: context, dateHeader: dateHeader)
         #elseif os(macOS)
-        drawMacOS(record: record, in: rect, context: context, dateHeader: dateHeader)
+        // 旧 API：保持默认灰底（不随缩放染色）
+        drawBackground(record: record, in: rect, context: context, tintProgress: 0)
+        drawContent(record: record, in: rect, context: context, dateHeader: dateHeader)
         #endif
     }
+
+    // MARK: - Split Draw (方案C：背景层 / 内容层)
+
+    /// 绘制卡片背景与边框（不绘制文本/标签）
+    /// - tintProgress: 0=使用默认灰底；1=变为与 cue/move 标签相同的底色（含 alpha=0.9）
+    static func drawBackground(record: Record, in rect: CGRect, context: CGContext, tintProgress: CGFloat) {
+        #if os(iOS)
+        drawBackgroundIOS(record: record, in: rect, context: context, tintProgress: tintProgress)
+        #elseif os(macOS)
+        drawBackgroundMacOS(record: record, in: rect, context: context, tintProgress: tintProgress)
+        #endif
+    }
+
+    /// 绘制卡片内容（文本 + cue/move 标签），不包含背景与边框
+    static func drawContent(record: Record, in rect: CGRect, context: CGContext, dateHeader: String? = nil) {
+        #if os(iOS)
+        drawContentIOS(record: record, in: rect, context: context, dateHeader: dateHeader)
+        #elseif os(macOS)
+        drawContentMacOS(record: record, in: rect, context: context, dateHeader: dateHeader)
+        #endif
+    }
+
+    private static func clamp01(_ x: CGFloat) -> CGFloat { max(0, min(1, x)) }
     
     #if os(iOS)
     /// iOS 平台绘制实现
     private static func drawIOS(record: Record, in rect: CGRect, context: CGContext, dateHeader: String?) {
-        // 1. 绘制圆角矩形背景
+        drawBackgroundIOS(record: record, in: rect, context: context, tintProgress: 0)
+        drawContentIOS(record: record, in: rect, context: context, dateHeader: dateHeader)
+    }
+
+    private static func resolved(_ c: UIColor) -> UIColor {
+        // 解析动态色到当前屏幕 trait（用于深浅色正确插值）
+        c.resolvedColor(with: UIScreen.main.traitCollection)
+    }
+
+    private static func rgba(_ c: UIColor) -> (CGFloat, CGFloat, CGFloat, CGFloat)? {
+        let cc = resolved(c)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard cc.getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
+        return (r, g, b, a)
+    }
+
+    private static func lerpColor(_ a: UIColor, _ b: UIColor, t: CGFloat) -> UIColor {
+        let tt = clamp01(t)
+        guard let A = rgba(a), let B = rgba(b) else { return tt >= 0.999 ? resolved(b) : resolved(a) }
+        let r = A.0 + (B.0 - A.0) * tt
+        let g = A.1 + (B.1 - A.1) * tt
+        let bb = A.2 + (B.2 - A.2) * tt
+        let alpha = A.3 + (B.3 - A.3) * tt
+        return UIColor(red: r, green: g, blue: bb, alpha: alpha)
+    }
+
+    private static func tagBgColorIOS(for record: Record) -> UIColor {
+        (record.type == .cue)
+            ? UIColor.systemOrange.withAlphaComponent(0.9)
+            : UIColor.systemGreen.withAlphaComponent(0.9)
+    }
+
+    private static func drawBackgroundIOS(record: Record, in rect: CGRect, context: CGContext, tintProgress: CGFloat) {
         let backgroundPath = UIBezierPath(roundedRect: rect, cornerRadius: 8)
-        context.setFillColor(UIColor.systemGray6.cgColor)
+
+        // base（旧行为）
+        let baseFill = UIColor.systemGray6
+        let baseStroke = UIColor.systemGray4
+
+        // target（与标签底色一致，含 alpha=0.9）
+        let target = tagBgColorIOS(for: record)
+
+        let t = clamp01(tintProgress)
+        let fill = lerpColor(baseFill, target, t: t)
+        let stroke = lerpColor(baseStroke, target, t: t)
+
+        context.setFillColor(fill.cgColor)
         backgroundPath.fill()
-        
-        // 2. 绘制边框
-        context.setStrokeColor(UIColor.systemGray4.cgColor)
+
+        context.setStrokeColor(stroke.cgColor)
         context.setLineWidth(1)
         backgroundPath.stroke()
-        
-        // 3. 绘制文本
+    }
+
+    private static func drawContentIOS(record: Record, in rect: CGRect, context: CGContext, dateHeader: String?) {
+        // 仅绘制文本 + 标签（背景/边框由 drawBackgroundIOS 负责）
         let baseTextRect = rect.insetBy(dx: 12, dy: 10)
         let paragraphStyle = NSMutableParagraphStyle()
         paragraphStyle.lineBreakMode = .byTruncatingTail
         paragraphStyle.alignment = .left
-        
+
         let detailAttributes: [NSAttributedString.Key: Any] = [
             .font: UIFont.systemFont(ofSize: 16, weight: .medium),
             .foregroundColor: UIColor.label,
             .paragraphStyle: paragraphStyle
         ]
-        
+
         // 预留底部区域绘制 type 标签
         let tagHeight: CGFloat = 20
         let tagGap: CGFloat = 8
@@ -91,7 +164,7 @@ class EventEntity {
             width: baseTextRect.width,
             height: max(0, baseTextRect.height - tagHeight - tagGap)
         )
-        
+
         if let dateHeader, !dateHeader.isEmpty {
             let headerHeight: CGFloat = 14
             let headerRect = CGRect(x: contentRect.minX, y: contentRect.minY, width: contentRect.width, height: headerHeight)
@@ -101,7 +174,7 @@ class EventEntity {
                 .paragraphStyle: paragraphStyle
             ]
             (dateHeader as NSString).draw(in: headerRect, withAttributes: headerAttributes)
-            
+
             let detailRect = CGRect(
                 x: contentRect.minX,
                 y: contentRect.minY + headerHeight + 6,
@@ -112,8 +185,8 @@ class EventEntity {
         } else {
             (record.detail as NSString).draw(in: contentRect, withAttributes: detailAttributes)
         }
-        
-        // 4. 绘制 type 标签（cue/move）— 位于 detail 下方
+
+        // 绘制 type 标签（cue/move）— 位于 detail 下方
         let tagText = record.type.rawValue as NSString
         let tagFont = UIFont.systemFont(ofSize: 12, weight: .semibold)
         let tagPaddingX: CGFloat = 10
@@ -125,14 +198,12 @@ class EventEntity {
             width: tagWidth,
             height: tagHeight
         )
-        
-        let tagBgColor: UIColor = (record.type == .cue)
-            ? UIColor.systemOrange.withAlphaComponent(0.9)
-            : UIColor.systemGreen.withAlphaComponent(0.9)
+
+        let tagBgColor = tagBgColorIOS(for: record)
         let tagPath = UIBezierPath(roundedRect: tagRect, cornerRadius: tagHeight / 2)
         context.setFillColor(tagBgColor.cgColor)
         tagPath.fill()
-        
+
         let tagAttributes: [NSAttributedString.Key: Any] = [
             .font: tagFont,
             .foregroundColor: UIColor.white,
@@ -148,28 +219,66 @@ class EventEntity {
     #if os(macOS)
     /// macOS 平台绘制实现
     private static func drawMacOS(record: Record, in rect: CGRect, context: CGContext, dateHeader: String?) {
-        // 1. 绘制圆角矩形背景
+        drawBackgroundMacOS(record: record, in: rect, context: context, tintProgress: 0)
+        drawContentMacOS(record: record, in: rect, context: context, dateHeader: dateHeader)
+    }
+
+    private static func rgba(_ c: NSColor) -> (CGFloat, CGFloat, CGFloat, CGFloat)? {
+        guard let rgb = c.usingColorSpace(.deviceRGB) else { return nil }
+        return (rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent)
+    }
+
+    private static func lerpColor(_ a: NSColor, _ b: NSColor, t: CGFloat) -> NSColor {
+        let tt = clamp01(t)
+        guard let A = rgba(a), let B = rgba(b) else { return tt >= 0.999 ? b : a }
+        let r = A.0 + (B.0 - A.0) * tt
+        let g = A.1 + (B.1 - A.1) * tt
+        let bb = A.2 + (B.2 - A.2) * tt
+        let alpha = A.3 + (B.3 - A.3) * tt
+        return NSColor(deviceRed: r, green: g, blue: bb, alpha: alpha)
+    }
+
+    private static func tagBgColorMac(for record: Record) -> NSColor {
+        (record.type == .cue)
+            ? NSColor.systemOrange.withAlphaComponent(0.9)
+            : NSColor.systemGreen.withAlphaComponent(0.9)
+    }
+
+    private static func drawBackgroundMacOS(record: Record, in rect: CGRect, context: CGContext, tintProgress: CGFloat) {
         let backgroundPath = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
-        NSColor.systemGray.withAlphaComponent(0.1).setFill()
+
+        // base（旧行为）
+        let baseFill = NSColor.systemGray.withAlphaComponent(0.1)
+        let baseStroke = NSColor.systemGray.withAlphaComponent(0.3)
+
+        // target（与标签底色一致，含 alpha=0.9）
+        let target = tagBgColorMac(for: record)
+
+        let t = clamp01(tintProgress)
+        let fill = lerpColor(baseFill, target, t: t)
+        let stroke = lerpColor(baseStroke, target, t: t)
+
+        fill.setFill()
         backgroundPath.fill()
-        
-        // 2. 绘制边框
-        context.setStrokeColor(NSColor.systemGray.withAlphaComponent(0.3).cgColor)
+
+        context.setStrokeColor(stroke.cgColor)
         context.setLineWidth(1)
         backgroundPath.stroke()
-        
-        // 3. 绘制文本
+    }
+
+    private static func drawContentMacOS(record: Record, in rect: CGRect, context: CGContext, dateHeader: String?) {
+        // 仅绘制文本 + 标签（背景/边框由 drawBackgroundMacOS 负责）
         let baseTextRect = rect.insetBy(dx: 12, dy: 10)
         let paragraphStyle = NSMutableParagraphStyle()
         paragraphStyle.lineBreakMode = .byTruncatingTail
         paragraphStyle.alignment = .left
-        
+
         let detailAttributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 16, weight: .medium),
             .foregroundColor: NSColor.labelColor,
             .paragraphStyle: paragraphStyle
         ]
-        
+
         // 预留底部区域绘制 type 标签
         let tagHeight: CGFloat = 20
         let tagGap: CGFloat = 8
@@ -179,7 +288,7 @@ class EventEntity {
             width: baseTextRect.width,
             height: max(0, baseTextRect.height - tagHeight - tagGap)
         )
-        
+
         if let dateHeader, !dateHeader.isEmpty {
             let headerHeight: CGFloat = 14
             let headerRect = CGRect(x: contentRect.minX, y: contentRect.minY, width: contentRect.width, height: headerHeight)
@@ -189,7 +298,7 @@ class EventEntity {
                 .paragraphStyle: paragraphStyle
             ]
             (dateHeader as NSString).draw(in: headerRect, withAttributes: headerAttributes)
-            
+
             let detailRect = CGRect(
                 x: contentRect.minX,
                 y: contentRect.minY + headerHeight + 6,
@@ -200,8 +309,8 @@ class EventEntity {
         } else {
             (record.detail as NSString).draw(in: contentRect, withAttributes: detailAttributes)
         }
-        
-        // 4. 绘制 type 标签（cue/move）
+
+        // 绘制 type 标签（cue/move）
         let tagText = record.type.rawValue as NSString
         let tagFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
         let tagPaddingX: CGFloat = 10
@@ -213,14 +322,12 @@ class EventEntity {
             width: tagWidth,
             height: tagHeight
         )
-        
-        let tagBgColor: NSColor = (record.type == .cue)
-            ? NSColor.systemOrange.withAlphaComponent(0.9)
-            : NSColor.systemGreen.withAlphaComponent(0.9)
+
+        let tagBgColor = tagBgColorMac(for: record)
         let tagPath = NSBezierPath(roundedRect: tagRect, xRadius: tagHeight / 2, yRadius: tagHeight / 2)
         tagBgColor.setFill()
         tagPath.fill()
-        
+
         let tagAttributes: [NSAttributedString.Key: Any] = [
             .font: tagFont,
             .foregroundColor: NSColor.white,
