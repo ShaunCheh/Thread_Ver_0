@@ -37,8 +37,8 @@ fileprivate let eventListDecorVisibilityEpsilon: CGFloat = 0.001
 
 /// 圆圈装饰可见度：1=完全显示，0=完全隐藏（用于“缩放<100% 时圆圈消失”）
 /// - 当 zoomScale < 1.0：开始淡出并以圆心缩小
-/// - fadeEnd: 缩小到该比例后认为完全消失（越接近 1.0，越“刚开始缩放就消失”）
-fileprivate func eventListDecorVisibility(zoomScale: CGFloat, fadeEnd: CGFloat = 0.995) -> CGFloat {
+/// - fadeEnd: 缩小到该比例后认为完全消失（越接近 0，越“更晚才完全消失”）
+fileprivate func eventListDecorVisibility(zoomScale: CGFloat, fadeEnd: CGFloat = 0.95) -> CGFloat {
     let fadeStart: CGFloat = 1.0
     let s = max(0.0001, zoomScale)
     if s >= fadeStart { return 1.0 }
