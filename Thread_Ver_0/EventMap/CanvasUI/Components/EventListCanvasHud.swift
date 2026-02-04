@@ -122,14 +122,16 @@ struct EventListCanvasHud: CanvasUIElement {
         let layout = computeLayout(env: ctx.env, barFrame: frame, state: st)
         rt.setState(layoutId, layout) // cache for hit/handle
 
+        let ap = ctx.env.appearance
+
         // bar background
         let barRadius: CGFloat = model.useRoundedCorners ? 12 : 0
         canvasDrawRoundedRect(
             context: ctx.cg,
             rect: frame,
             radius: barRadius,
-            fill: CanvasUIColor.barFill,
-            stroke: CanvasUIColor.barStroke,
+            fill: CanvasUIColor.barFill(ap),
+            stroke: CanvasUIColor.barStroke(ap),
             lineWidth: 1
         )
 
@@ -496,6 +498,7 @@ struct EventListCanvasHud: CanvasUIElement {
     }
 
     private func drawControls(ctx: CanvasUIRenderContext, layout: Layout, state: State) {
+        let ap = ctx.env.appearance
         #if os(iOS)
         let btnFont = CanvasUIFont.semibold(12)
         let percentFont = CanvasUIFont.regularMonoDigit(12)
@@ -507,8 +510,8 @@ struct EventListCanvasHud: CanvasUIElement {
         let ctlRadius: CGFloat = model.useRoundedCorners ? 8 : 0
 
         func drawButton(_ rect: CGRect, pressed: Bool, title: String, enabled: Bool = true) {
-            let fill = pressed ? CanvasUIColor.ctlFillActive : CanvasUIColor.ctlFillIdle
-            let stroke = CanvasUIColor.ctlStroke
+            let fill = pressed ? CanvasUIColor.ctlFillActive(ap) : CanvasUIColor.ctlFillIdle(ap)
+            let stroke = CanvasUIColor.ctlStroke(ap)
             canvasDrawRoundedRect(context: ctx.cg, rect: rect, radius: ctlRadius, fill: fill, stroke: stroke, lineWidth: 1)
 
             #if os(iOS)
@@ -550,14 +553,15 @@ struct EventListCanvasHud: CanvasUIElement {
 
     private func drawDropdownOverlay(ctx: CanvasUIRenderContext, layout: Layout, state: State) {
         guard layout.dropdownRect != .zero else { return }
+        let ap = ctx.env.appearance
 
         let radius: CGFloat = model.useRoundedCorners ? 10 : 0
         canvasDrawRoundedRect(
             context: ctx.cg,
             rect: layout.dropdownRect,
             radius: radius,
-            fill: CanvasUIColor.barFill,
-            stroke: CanvasUIColor.barStroke,
+            fill: CanvasUIColor.barFill(ap),
+            stroke: CanvasUIColor.barStroke(ap),
             lineWidth: 1
         )
 
@@ -585,7 +589,7 @@ struct EventListCanvasHud: CanvasUIElement {
             let hit = layout.dropdownRowHits[safe: i] ?? .none
             let isPressed = (state.pressedHit == hit)
             if isPressed {
-                ctx.cg.setFillColor(CanvasUIColor.ctlFillActive)
+                ctx.cg.setFillColor(CanvasUIColor.ctlFillActive(ap))
                 ctx.cg.fill(r)
             }
             let title: NSString = {

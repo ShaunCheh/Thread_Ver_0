@@ -1050,7 +1050,15 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func canvasHudEnv() -> CanvasUIEnv {
-        CanvasUIEnv(bounds: bounds, safeInsets: CanvasInsets(safeAreaInsets))
+        CanvasUIEnv(bounds: bounds, safeInsets: CanvasInsets(safeAreaInsets), appearance: canvasUIAppearance())
+    }
+
+    private func canvasUIAppearance() -> CanvasUIAppearance {
+        switch traitCollection.userInterfaceStyle {
+        case .light: return .light
+        case .dark: return .dark
+        default: return .unspecified
+        }
     }
 
     private func makeCanvasHud(onAction: @escaping (EventListCanvasHud.Action) -> Void) -> EventListCanvasHud {
@@ -1174,6 +1182,13 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         let element = makeCanvasHud(onAction: { [weak self] action in self?.handleCanvasHudAction(action) })
         let barFrame = element.layout(env: env, rt: canvasHudRuntime)
         element.draw(ctx: CanvasUIRenderContext(cg: context, env: env), frame: barFrame, rt: canvasHudRuntime)
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            setNeedsDisplay()
+        }
     }
 
     var records: [Record] = [] {
@@ -3221,7 +3236,14 @@ class EventListDrawViewMac: NSView {
     }
 
     private func canvasHudEnv() -> CanvasUIEnv {
-        CanvasUIEnv(bounds: bounds, safeInsets: .zero)
+        CanvasUIEnv(bounds: bounds, safeInsets: .zero, appearance: canvasUIAppearance())
+    }
+
+    private func canvasUIAppearance() -> CanvasUIAppearance {
+        let best = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+        if best == .darkAqua { return .dark }
+        if best == .aqua { return .light }
+        return .unspecified
     }
 
     private func makeCanvasHud(onAction: @escaping (EventListCanvasHud.Action) -> Void) -> EventListCanvasHud {
@@ -3291,6 +3313,11 @@ class EventListDrawViewMac: NSView {
         let element = makeCanvasHud(onAction: { [weak self] action in self?.handleCanvasHudAction(action) })
         let barFrame = element.layout(env: env, rt: canvasHudRuntime)
         element.draw(ctx: CanvasUIRenderContext(cg: context, env: env), frame: barFrame, rt: canvasHudRuntime)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 
     // MARK: - Horizontal bounce / pan (macOS)

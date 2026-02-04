@@ -46,9 +46,23 @@ struct CanvasPointerEvent {
 
 // MARK: - Environment
 
+enum CanvasUIAppearance: Equatable {
+    case light
+    case dark
+    case unspecified
+}
+
 struct CanvasUIEnv {
     let bounds: CGRect
     let safeInsets: CanvasInsets
+    /// 当前系统外观（用于动态色解析）
+    let appearance: CanvasUIAppearance
+
+    init(bounds: CGRect, safeInsets: CanvasInsets, appearance: CanvasUIAppearance = .unspecified) {
+        self.bounds = bounds
+        self.safeInsets = safeInsets
+        self.appearance = appearance
+    }
 }
 
 struct CanvasInsets: Equatable {

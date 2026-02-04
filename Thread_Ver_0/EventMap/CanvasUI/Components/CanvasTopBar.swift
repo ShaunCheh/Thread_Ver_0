@@ -41,8 +41,8 @@ struct CanvasTopBar: CanvasUIElement {
             context: ctx.cg,
             rect: frame,
             radius: radius,
-            fill: CanvasUIColor.barFill,
-            stroke: CanvasUIColor.barStroke,
+            fill: CanvasUIColor.barFill(ctx.env.appearance),
+            stroke: CanvasUIColor.barStroke(ctx.env.appearance),
             lineWidth: 1
         )
 

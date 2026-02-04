@@ -16,21 +16,75 @@ import AppKit
 
 enum CanvasUIColor {
     #if os(iOS)
-    static let barFill = UIColor.systemBackground.withAlphaComponent(0.92).cgColor
-    static let barStroke = UIColor.systemGray3.withAlphaComponent(0.9).cgColor
-    static let ctlFillIdle = UIColor.systemGray6.cgColor
-    static let ctlFillActive = UIColor.systemGray4.cgColor
-    static let ctlStroke = UIColor.systemGray3.cgColor
-    static let label = UIColor.label
-    static let secondaryLabel = UIColor.secondaryLabel
+    static func barFill(_ ap: CanvasUIAppearance) -> CGColor {
+        resolve(UIColor.systemBackground, ap, alpha: 0.92)
+    }
+    static func barStroke(_ ap: CanvasUIAppearance) -> CGColor {
+        resolve(UIColor.systemGray3, ap, alpha: 0.9)
+    }
+    static func ctlFillIdle(_ ap: CanvasUIAppearance) -> CGColor {
+        resolve(UIColor.systemGray6, ap)
+    }
+    static func ctlFillActive(_ ap: CanvasUIAppearance) -> CGColor {
+        resolve(UIColor.systemGray4, ap)
+    }
+    static func ctlStroke(_ ap: CanvasUIAppearance) -> CGColor {
+        resolve(UIColor.systemGray3, ap)
+    }
+
+    static var label: UIColor { UIColor.label }
+    static var secondaryLabel: UIColor { UIColor.secondaryLabel }
+
+    private static func resolve(_ color: UIColor, _ ap: CanvasUIAppearance, alpha: CGFloat? = nil) -> CGColor {
+        let style: UIUserInterfaceStyle = {
+            switch ap {
+            case .light: return .light
+            case .dark: return .dark
+            case .unspecified: return .unspecified
+            }
+        }()
+        let trait = UITraitCollection(userInterfaceStyle: style)
+        let resolved = color.resolvedColor(with: trait)
+        return (alpha != nil ? resolved.withAlphaComponent(alpha!) : resolved).cgColor
+    }
     #elseif os(macOS)
-    static let barFill = NSColor.windowBackgroundColor.withAlphaComponent(0.92).cgColor
-    static let barStroke = NSColor.separatorColor.withAlphaComponent(0.9).cgColor
-    static let ctlFillIdle = NSColor.windowBackgroundColor.cgColor
-    static let ctlFillActive = NSColor.controlColor.cgColor
-    static let ctlStroke = NSColor.separatorColor.cgColor
-    static let label = NSColor.labelColor
-    static let secondaryLabel = NSColor.secondaryLabelColor
+    static func barFill(_ ap: CanvasUIAppearance) -> CGColor {
+        resolve(NSColor.windowBackgroundColor, ap, alpha: 0.92)
+    }
+    static func barStroke(_ ap: CanvasUIAppearance) -> CGColor {
+        resolve(NSColor.separatorColor, ap, alpha: 0.9)
+    }
+    static func ctlFillIdle(_ ap: CanvasUIAppearance) -> CGColor {
+        resolve(NSColor.windowBackgroundColor, ap)
+    }
+    static func ctlFillActive(_ ap: CanvasUIAppearance) -> CGColor {
+        resolve(NSColor.controlColor, ap)
+    }
+    static func ctlStroke(_ ap: CanvasUIAppearance) -> CGColor {
+        resolve(NSColor.separatorColor, ap)
+    }
+
+    static var label: NSColor { NSColor.labelColor }
+    static var secondaryLabel: NSColor { NSColor.secondaryLabelColor }
+
+    private static func resolve(_ color: NSColor, _ ap: CanvasUIAppearance, alpha: CGFloat? = nil) -> CGColor {
+        let appearanceName: NSAppearance.Name? = {
+            switch ap {
+            case .light: return .aqua
+            case .dark: return .darkAqua
+            case .unspecified: return nil
+            }
+        }()
+        let c = (alpha != nil ? color.withAlphaComponent(alpha!) : color)
+        guard let appearanceName, let appearance = NSAppearance(named: appearanceName) else {
+            return c.cgColor
+        }
+        var out: CGColor = c.cgColor
+        appearance.performAsCurrentDrawingAppearance {
+            out = c.cgColor
+        }
+        return out
+    }
     #endif
 }
 
