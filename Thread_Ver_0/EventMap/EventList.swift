@@ -657,7 +657,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         if contentOffset > maxOffsetY { contentOffset = maxOffsetY }
         if contentOffset < 0 { contentOffset = 0 }
 
-        // X：水平画板（允许随缩放/双指平移变化）。左对齐语义：最小 X 固定为 0
+        // X：水平画板（允许随缩放/双指平移变化）
+        // - 非 laneMode：左对齐语义，minX=0
+        // - laneMode：纯相机露出左侧泳道区域，允许 minX<0
         let viewportW = viewportScreenSize().width
         let viewportWorldW = viewportWorldSize().width
         let contentWorldW = contentWorldWidth()
@@ -666,8 +668,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         if viewportW <= 1 {
             branch = "skipX(viewportNotReady)"
         } else {
-            branch = "clampLeft"
-            let minX: CGFloat = 0
+            let minX: CGFloat = laneModeMinOffsetX()
+            let laneMode = minX < -0.0001
+            branch = laneMode ? "clampLaneLeftAlign" : "clampLeft"
             let maxX: CGFloat = max(0, contentWorldW - viewportWorldW)
             contentOffsetX = max(minX, min(contentOffsetX, maxX))
         }
@@ -698,7 +701,13 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
 
     private func setZoomScaleKeepingAnchor(_ newScale: CGFloat, anchorScreen: CGPoint, anchorWorld: CGPoint) {
         zoomScale = max(0.0001, newScale)
-        contentOffsetX = anchorWorld.x - anchorScreen.x / zoomScale
+        // 方向2：laneMode 下缩放强制 X 左对齐（牺牲 pinch 的 X 锚点稳定性）
+        let minX = laneModeMinOffsetX()
+        if minX < -0.0001 {
+            contentOffsetX = minX
+        } else {
+            contentOffsetX = anchorWorld.x - anchorScreen.x / zoomScale
+        }
         contentOffset = anchorWorld.y - anchorScreen.y / zoomScale
         clampOffsetsToBounds()
         pinnedTopRecordUUIDs = computePinnedTopCandidates()
@@ -791,13 +800,37 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     }
 
     // MARK: - Two-finger pan (iOS) + horizontal rubber band
+    /// laneMode 下相机 X 的最小值（纯相机“强制左对齐”）
+    /// - 目标：确保 lane0 的节点圆点在屏幕左侧不会被裁切（center >= nodeRadiusPx + edgePaddingPx）
+    /// - 注意：这是“方向2”的语义，会牺牲 pinch 的 X 锚点稳定性（缩放时横向可能跳动）
+    private func laneModeMinOffsetX() -> CGFloat {
+        let perLevelW = indentWorldPerLevel()
+        let laneMode = (zoomScale < 0.999 && perLevelW > 0.0001)
+        guard laneMode else { return 0 }
+
+        let s = max(zoomScale, 0.0001)
+        let nodeRadiusPx: CGFloat = 2.5
+        let edgePaddingPx: CGFloat = 0.5
+        let minCenterPx: CGFloat = nodeRadiusPx + edgePaddingPx // 3.0px：保证圆点左边缘不被 clip
+        let minCenterW: CGFloat = minCenterPx / s
+
+        // lane panel（world 负 X）几何：与 draw(_:) lane block 保持一致
+        let gapW = laneToCardGapWorld()
+        let lanePanelShiftW = gapW
+        let baseLeftW: CGFloat = 12
+        let lane0RawX: CGFloat = baseLeftW - gapW - lanePanelShiftW
+
+        // (lane0RawX - offsetX) * scale >= minCenterPx  =>  offsetX <= lane0RawX - minCenterPx/scale
+        return lane0RawX - minCenterW
+    }
+
     private func offsetXBounds() -> (minX: CGFloat, maxX: CGFloat) {
-        let viewportW = viewportScreenSize().width
         let viewportWorldW = viewportWorldSize().width
         let contentW = contentWorldWidth()
         let maxX = max(0, contentW - viewportWorldW)
-        // 左对齐语义：minX 固定为 0
-        return (0, maxX)
+
+        // 方向2：laneMode 下强制左对齐（minX < 0），确保 lane0 不裁切
+        return (laneModeMinOffsetX(), maxX)
     }
 
     private func rubberBandOffset(_ raw: CGFloat, min: CGFloat, max: CGFloat) -> CGFloat {
@@ -1034,6 +1067,14 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     private var lastIndentDiagnostics: (threads: Int, anyParent: Bool, records: Int, recordsWithRefs: Int, maxLevel: Int)? = nil
     /// pinch 过程中用于诊断：按 scale bucket 降采样
     private var lastIndentRuntimeBucket: Int? = nil
+
+    // MARK: - Lane diagnostics (iOS)
+    /// 泳道诊断：仅在缩小进入泳道模式时输出（避免刷屏）
+    private var laneDiagWasActive: Bool = false
+    private var laneDiagLastBucket: Int? = nil              // scale*1000 bucket
+    private var laneDiagLastLaneCount: Int? = nil
+    private var laneDiagLastFirstLaneUUID: String? = nil
+    private var laneDiagLastFirstLaneCount: Int? = nil
     
     // MARK: - HUD (iOS, screen-space) - TopBar “栏目” (CanvasUI 方案A)
     private let canvasHudID: CanvasUIID = CanvasUIID(raw: "eventlist.hud")
@@ -1384,8 +1425,12 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         return indentPx / s  // 屏幕像素语义 -> 世界单位
     }
 
-    /// 以“thread 泳道竖线”为起点，泳道线与卡片左边之间的固定间距（屏幕像素语义）
-    /// - 仅在缩小（scale<1）且开始缩进时生效；正常 100% 不引入额外间距
+    /// 泳道“左侧露出区域”的基准宽度（屏幕像素语义）
+    /// - scale>=100%：返回 0（不允许向左露出）
+    /// - scale<100% 且开始缩进：返回固定 10px 对应的 world 宽度
+    /// - Note: 该值目前同时用于
+    ///   1) 相机 X 方向允许的负 offset 范围（纯相机露出 lane panel）
+    ///   2) 泳道线额外左移到 world 负 X（lanePanelShiftW）
     private func laneToCardGapWorld() -> CGFloat {
         let s = max(zoomScale, 0.0001)
         if s >= 0.999 { return 0 }
@@ -2752,6 +2797,20 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         let topWorld = contentOffset
         let bottomWorld = contentOffset + viewportWorldSize().height
 
+        // 泳道诊断：当退出“缩小泳道模式”时重置缓存（保证下次进入能再次输出）
+        do {
+            let perLevelW = indentWorldPerLevel()
+            let laneMode = (zoomScale < 0.999 && perLevelW > 0.0001)
+            if !laneMode, laneDiagWasActive {
+                laneDiagWasActive = false
+                laneDiagLastBucket = nil
+                laneDiagLastLaneCount = nil
+                laneDiagLastFirstLaneUUID = nil
+                laneDiagLastFirstLaneCount = nil
+                Debugger.log("🛣️ LaneDiag(iOS) | exit lane mode | scale=\(String(format: "%.4f", zoomScale)) perLevelW=\(String(format: "%.4f", perLevelW))")
+            }
+        }
+
         // 进入世界坐标绘制：统一走 CanvasWorldTransform + 视口裁剪（确保列表不会绘制到栏目区域）
         let worldTransform = CanvasWorldTransform(
             camera: CanvasCamera2D(scale: zoomScale, offsetWorld: CGPoint(x: contentOffsetX, y: contentOffset)),
@@ -2773,10 +2832,18 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             let nodeRadiusPx: CGFloat = 2.5
             let lineWidthPx: CGFloat = 1.0
             
-            let horizontalGapW = horizontalGapPx / max(zoomScale, 0.0001)
-            let nodeRadiusW = nodeRadiusPx / max(zoomScale, 0.0001)
-            let lineWidthW = lineWidthPx / max(zoomScale, 0.0001) // 保持屏幕像素语义（线宽不随缩放变得不可见）
-            let minVisibleMarginW: CGFloat = 2 / max(zoomScale, 0.0001) // 防止 level=0 泳道被算到可视区左侧外而被 clip 掉
+            let s = max(zoomScale, 0.0001)
+            let horizontalGapW = horizontalGapPx / s
+            let nodeRadiusW = nodeRadiusPx / s
+            let lineWidthW = lineWidthPx / s // 保持屏幕像素语义（线宽不随缩放变得不可见）
+
+            // 纯相机“泳道区域露出”：
+            // - 泳道线被放置到 world 的负 X 区域（通过额外左移 lanePanelShiftW 实现）
+            // - 相机在 laneMode 下允许 offsetX 为负，从而自然露出左侧区域
+            let gapW = laneToCardGapWorld()
+            let lanePanelShiftW = gapW
+            // 方向2：lane0 不裁切由“缩放时相机强制左对齐（laneModeMinOffsetX）”保证，
+            // 因此 laneX 不再做 clamp（避免 lane0/1 间距被压扁导致视觉重叠）。
             
             let lineColor = UIColor.systemGray3.withAlphaComponent(0.85).cgColor
             context.setStrokeColor(lineColor)
@@ -2822,9 +2889,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             
             func laneX(for threadUUID: String) -> CGFloat? {
                 guard let lvl = levelByThreadUUID[threadUUID] else { return nil }
-                // 语义：lane→card gap 通过“泳道线左移”实现，卡片不再整体右推
-                let raw = drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel - laneToCardGapWorld()
-                return max(drawingBounds.minX + minVisibleMarginW, raw)
+                // 泳道线位于“负 X 的 lane panel”中：raw 额外减去 lanePanelShiftW
+                let raw = drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel - gapW - lanePanelShiftW
+                return raw
             }
             
             var nodes: [ThreadNode] = []
@@ -2921,6 +2988,100 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                         rectMinX: pinnedRect.minX
                     ))
                     includedRecordIndices.insert(aIndex)
+                }
+            }
+            
+            // 泳道诊断：第一条泳道（level 最小的 lane）分组与位置（仅在缩小泳道模式输出，且低频）
+            do {
+                let enteringLaneMode = !laneDiagWasActive
+                laneDiagWasActive = true
+                
+                // 0.1% bucket（1000=100%）；用于降采样避免刷屏
+                let bucket = Int((zoomScale * 1000).rounded())
+                let laneCount = lanePairs.count
+                let gapW = laneToCardGapWorld()
+                let lanePanelShiftW = gapW
+                let indentPxPerLevel = indentPerLevel * zoomScale
+                
+                // nodes: threadUUID -> count
+                var countByUUID: [String: Int] = [:]
+                countByUUID.reserveCapacity(min(32, laneCount))
+                for n in nodes {
+                    countByUUID[n.threadUUID, default: 0] += 1
+                }
+                
+                let firstUUID = lanePairs.first?.0
+                let firstLvl = lanePairs.first?.1
+                let firstCount = firstUUID.map { countByUUID[$0] ?? 0 } ?? 0
+                
+                let shouldLog: Bool = {
+                    if enteringLaneMode { return true }
+                    if laneDiagLastBucket == nil { return true }
+                    if let last = laneDiagLastBucket, abs(bucket - last) >= 10 { return true } // 约 1%
+                    if laneDiagLastLaneCount != laneCount { return true }
+                    if laneDiagLastFirstLaneUUID != firstUUID { return true }
+                    if laneDiagLastFirstLaneCount != firstCount { return true }
+                    return false
+                }()
+                
+                if shouldLog {
+                    laneDiagLastBucket = bucket
+                    laneDiagLastLaneCount = laneCount
+                    laneDiagLastFirstLaneUUID = firstUUID
+                    laneDiagLastFirstLaneCount = firstCount
+                    
+                    func fmt(_ v: CGFloat) -> String { String(format: "%.3f", v) }
+                    
+                    let firstTitle = firstUUID.flatMap { u in threads.first(where: { $0.uuid == u })?.title } ?? "-"
+                    let firstAct = firstUUID.flatMap { u in lastActivityByThreadUUID[u] } ?? ""
+                    let firstLvlVal = firstLvl ?? -1
+                    
+                    let camX = contentOffsetX
+                    let minX = laneModeMinOffsetX()
+                    let firstRaw: CGFloat = {
+                        guard let lvl = firstLvl else { return 0 }
+                        return drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel - gapW - lanePanelShiftW
+                    }()
+                    let firstX: CGFloat = {
+                        guard firstUUID != nil else { return 0 }
+                        return firstRaw
+                    }()
+                    let firstScreenX: CGFloat = (firstX - camX) * zoomScale
+                    
+                    let sepToSecondPx: CGFloat = {
+                        guard lanePairs.count >= 2 else { return 0 }
+                        let second = lanePairs[1]
+                        let raw2 = drawingBounds.minX + 12 + CGFloat(second.1) * indentPerLevel - gapW - lanePanelShiftW
+                        return (raw2 - firstX) * zoomScale
+                    }()
+                    
+                    Debugger.log(
+                        "🛣️ LaneDiag(iOS) | scale=\(String(format: "%.4f", zoomScale)) bucket=\(bucket) | indentPxPerLevel=\(String(format: "%.2f", indentPxPerLevel)) indentW=\(fmt(indentPerLevel)) gapW=\(fmt(gapW)) panelShiftW=\(fmt(lanePanelShiftW)) | camX=\(fmt(camX)) minX=\(fmt(minX)) firstScreenX=\(String(format: "%.2f", firstScreenX)) | lanes=\(laneCount) nodes=\(nodes.count) | first(lvl=\(firstLvlVal))=\(firstTitle) \(String(firstUUID?.prefix(6) ?? "nil")) act=\(firstAct) count=\(firstCount) laneX=\(fmt(firstX)) raw=\(fmt(firstRaw)) sepTo2ndPx=\(String(format: "%.2f", sepToSecondPx))"
+                    )
+                    
+                    let laneSample = lanePairs.prefix(3).map { (u, lvl) -> String in
+                        let title = threads.first(where: { $0.uuid == u })?.title ?? "-"
+                        let raw = drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel - gapW - lanePanelShiftW
+                        return "lvl\(lvl) x\(fmt(raw)) \(String(title.prefix(10))) \(String(u.prefix(6)))"
+                    }.joined(separator: " | ")
+                    Debugger.log("🛣️ LaneDiag(iOS) | laneSample: \(laneSample)")
+                    
+                    if let fu = firstUUID, firstCount > 0 {
+                        let sampleNodes = nodes.filter { $0.threadUUID == fu }.prefix(5)
+                        for n in sampleNodes {
+                            let r = records[n.recordIndex]
+                            let cardLvl = levelByRecordIndex[n.recordIndex] ?? -1
+                            let refs = r.threadRefs ?? []
+                            let times = refs.map { u in
+                                let t = lastActivityByThreadUUID[u] ?? ""
+                                return "\(u.prefix(6)):\(t)"
+                            }.joined(separator: ",")
+                            let spanPx = (n.rectMinX - n.laneX) * zoomScale
+                            Debugger.log(
+                                "🛣️ LaneFirst(iOS) | rec#\(n.recordIndex) uuid=\(String(r.uuid.prefix(6))) type=\(r.type.rawValue) cardLvl=\(cardLvl) refs=\(refs) times=[\(times)] laneX=\(fmt(n.laneX)) rectMinX=\(fmt(n.rectMinX)) spanPx=\(String(format: "%.1f", spanPx))"
+                            )
+                        }
+                    }
                 }
             }
             
@@ -3393,6 +3554,26 @@ class EventListDrawViewMac: NSView {
         worldTransformForCurrentViewport().screenToWorld(p)
     }
 
+    /// laneMode 下相机 X 的最小值（方向2：缩放强制左对齐，macOS）
+    /// - 目标：保证 lane0 节点圆点不被 viewport 左侧裁切
+    private func laneModeMinOffsetX() -> CGFloat {
+        let perLevelW = indentWorldPerLevel()
+        let laneMode = (zoomScale < 0.999 && perLevelW > 0.0001)
+        guard laneMode else { return 0 }
+
+        let s = max(zoomScale, 0.0001)
+        let nodeRadiusPx: CGFloat = 2.5
+        let edgePaddingPx: CGFloat = 0.5
+        let minCenterPx: CGFloat = nodeRadiusPx + edgePaddingPx
+        let minCenterW: CGFloat = minCenterPx / s
+
+        let gapW = laneToCardGapWorld()
+        let lanePanelShiftW = gapW
+        let baseLeftW: CGFloat = 12
+        let lane0RawX: CGFloat = baseLeftW - gapW - lanePanelShiftW
+        return lane0RawX - minCenterW
+    }
+
     private func clampOffsetsToBounds() {
         let maxOffsetY = max(0, calculateTotalHeight() - viewportWorldSize().height)
         if contentOffset > maxOffsetY { contentOffset = maxOffsetY }
@@ -3405,8 +3586,8 @@ class EventListDrawViewMac: NSView {
         if viewportW <= 1 {
             return
         }
-        // 左对齐语义：minX 固定为 0；允许水平画板（contentWorldW - viewportWorldW）
-        let minX: CGFloat = 0
+        // 方向2：laneMode 下缩放强制左对齐（minX 由 lane0 可见性推导）
+        let minX: CGFloat = laneModeMinOffsetX()
         let maxX: CGFloat = max(0, contentWorldW - viewportWorldW)
         contentOffsetX = max(minX, min(contentOffsetX, maxX))
     }
@@ -3432,7 +3613,13 @@ class EventListDrawViewMac: NSView {
 
     private func setZoomScaleKeepingAnchor(_ newScale: CGFloat, anchorScreen: CGPoint, anchorWorld: CGPoint) {
         zoomScale = max(0.0001, newScale)
-        contentOffsetX = anchorWorld.x - anchorScreen.x / zoomScale
+        // 方向2：laneMode 下缩放强制 X 左对齐（牺牲 magnify/pinch 的 X 锚点稳定性）
+        let minX = laneModeMinOffsetX()
+        if minX < -0.0001 {
+            contentOffsetX = minX
+        } else {
+            contentOffsetX = anchorWorld.x - anchorScreen.x / zoomScale
+        }
         contentOffset = anchorWorld.y - anchorScreen.y / zoomScale
         clampOffsetsToBounds()
         onCameraChanged?(camera)
@@ -3555,6 +3742,14 @@ class EventListDrawViewMac: NSView {
     private var levelByRecordIndex: [Int: Int] = [:]
     /// 避免刷屏：仅当缩进诊断信息变化时输出
     private var lastIndentDiagnostics: (threads: Int, anyParent: Bool, records: Int, recordsWithRefs: Int, maxLevel: Int)? = nil
+
+    // MARK: - Lane diagnostics (macOS)
+    /// 泳道诊断：仅在缩小进入泳道模式时输出（避免刷屏）
+    private var laneDiagWasActive: Bool = false
+    private var laneDiagLastBucket: Int? = nil              // scale*1000 bucket
+    private var laneDiagLastLaneCount: Int? = nil
+    private var laneDiagLastFirstLaneUUID: String? = nil
+    private var laneDiagLastFirstLaneCount: Int? = nil
 
     var records: [Record] = [] {
         didSet {
@@ -3735,6 +3930,12 @@ class EventListDrawViewMac: NSView {
         return viewportW + CGFloat(maxLevel) * perLevel
     }
 
+    /// 泳道“左侧露出区域”的基准宽度（屏幕像素语义，macOS）
+    /// - scale>=100%：返回 0（不允许向左露出）
+    /// - scale<100% 且开始缩进：返回固定 10px 对应的 world 宽度
+    /// - Note: 该值目前同时用于
+    ///   1) 相机 X 方向允许的负 offset 范围（纯相机露出 lane panel）
+    ///   2) 泳道线额外左移到 world 负 X（lanePanelShiftW）
     private func laneToCardGapWorld() -> CGFloat {
         let s = max(zoomScale, 0.0001)
         if s >= 0.999 { return 0 }
@@ -5019,6 +5220,20 @@ class EventListDrawViewMac: NSView {
         let topWorld = contentOffset
         let bottomWorld = contentOffset + viewportWorldSize().height
 
+        // 泳道诊断：当退出“缩小泳道模式”时重置缓存（保证下次进入能再次输出）
+        do {
+            let perLevelW = indentWorldPerLevel()
+            let laneMode = (zoomScale < 0.999 && perLevelW > 0.0001)
+            if !laneMode, laneDiagWasActive {
+                laneDiagWasActive = false
+                laneDiagLastBucket = nil
+                laneDiagLastLaneCount = nil
+                laneDiagLastFirstLaneUUID = nil
+                laneDiagLastFirstLaneCount = nil
+                Debugger.log("🛣️ LaneDiag(macOS) | exit lane mode | scale=\(String(format: "%.4f", zoomScale)) perLevelW=\(String(format: "%.4f", perLevelW))")
+            }
+        }
+
         // 进入世界坐标绘制：统一走 CanvasWorldTransform + 视口裁剪（确保列表不会绘制到栏目区域）
         let worldTransform = CanvasWorldTransform(
             camera: CanvasCamera2D(scale: zoomScale, offsetWorld: CGPoint(x: contentOffsetX, y: contentOffset)),
@@ -5035,10 +5250,16 @@ class EventListDrawViewMac: NSView {
             let nodeRadiusPx: CGFloat = 2.5
             let lineWidthPx: CGFloat = 1.0
             
-            let horizontalGapW = horizontalGapPx / max(zoomScale, 0.0001)
-            let nodeRadiusW = nodeRadiusPx / max(zoomScale, 0.0001)
-            let lineWidthW = lineWidthPx / max(zoomScale, 0.0001)
-            let minVisibleMarginW: CGFloat = 2 / max(zoomScale, 0.0001)
+            let s = max(zoomScale, 0.0001)
+            let horizontalGapW = horizontalGapPx / s
+            let nodeRadiusW = nodeRadiusPx / s
+            let lineWidthW = lineWidthPx / s
+
+            // 纯相机“泳道区域露出”（macOS）：把泳道线放到 world 的负 X 区域
+            let gapW = laneToCardGapWorld()
+            let lanePanelShiftW = gapW
+            // 方向2：lane0 不裁切由“缩放时相机强制左对齐（laneModeMinOffsetX）”保证，
+            // 因此 laneX 不再做 clamp（避免 lane0/1 间距被压扁导致视觉重叠）。
             
             context.setStrokeColor(NSColor.systemGray.withAlphaComponent(0.55).cgColor)
             context.setLineWidth(lineWidthW)
@@ -5081,9 +5302,8 @@ class EventListDrawViewMac: NSView {
             
             func laneX(for threadUUID: String) -> CGFloat? {
                 guard let lvl = levelByThreadUUID[threadUUID] else { return nil }
-                // lane→card gap：泳道线左移，卡片不整体右推
-                let raw = drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel - laneToCardGapWorld()
-                return max(drawingBounds.minX + minVisibleMarginW, raw)
+                let raw = drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel - gapW - lanePanelShiftW
+                return raw
             }
             
             var nodes: [ThreadNode] = []
@@ -5175,6 +5395,100 @@ class EventListDrawViewMac: NSView {
                         rectMinX: pinnedRect.minX
                     ))
                     includedRecordIndices.insert(aIndex)
+                }
+            }
+            
+            // 泳道诊断：第一条泳道（level 最小的 lane）分组与位置（仅在缩小泳道模式输出，且低频）
+            do {
+                let enteringLaneMode = !laneDiagWasActive
+                laneDiagWasActive = true
+                
+                // 0.1% bucket（1000=100%）；用于降采样避免刷屏
+                let bucket = Int((zoomScale * 1000).rounded())
+                let laneCount = lanePairs.count
+                let gapW = laneToCardGapWorld()
+                let lanePanelShiftW = gapW
+                let indentPxPerLevel = indentPerLevel * zoomScale
+                
+                // nodes: threadUUID -> count
+                var countByUUID: [String: Int] = [:]
+                countByUUID.reserveCapacity(min(32, laneCount))
+                for n in nodes {
+                    countByUUID[n.threadUUID, default: 0] += 1
+                }
+                
+                let firstUUID = lanePairs.first?.0
+                let firstLvl = lanePairs.first?.1
+                let firstCount = firstUUID.map { countByUUID[$0] ?? 0 } ?? 0
+                
+                let shouldLog: Bool = {
+                    if enteringLaneMode { return true }
+                    if laneDiagLastBucket == nil { return true }
+                    if let last = laneDiagLastBucket, abs(bucket - last) >= 10 { return true } // 约 1%
+                    if laneDiagLastLaneCount != laneCount { return true }
+                    if laneDiagLastFirstLaneUUID != firstUUID { return true }
+                    if laneDiagLastFirstLaneCount != firstCount { return true }
+                    return false
+                }()
+                
+                if shouldLog {
+                    laneDiagLastBucket = bucket
+                    laneDiagLastLaneCount = laneCount
+                    laneDiagLastFirstLaneUUID = firstUUID
+                    laneDiagLastFirstLaneCount = firstCount
+                    
+                    func fmt(_ v: CGFloat) -> String { String(format: "%.3f", v) }
+                    
+                    let firstTitle = firstUUID.flatMap { u in threads.first(where: { $0.uuid == u })?.title } ?? "-"
+                    let firstAct = firstUUID.flatMap { u in lastActivityByThreadUUID[u] } ?? ""
+                    let firstLvlVal = firstLvl ?? -1
+                    
+                    let camX = contentOffsetX
+                    let minX = laneModeMinOffsetX()
+                    let firstRaw: CGFloat = {
+                        guard let lvl = firstLvl else { return 0 }
+                        return drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel - gapW - lanePanelShiftW
+                    }()
+                    let firstX: CGFloat = {
+                        guard firstUUID != nil else { return 0 }
+                        return firstRaw
+                    }()
+                    let firstScreenX: CGFloat = (firstX - camX) * zoomScale
+                    
+                    let sepToSecondPx: CGFloat = {
+                        guard lanePairs.count >= 2 else { return 0 }
+                        let second = lanePairs[1]
+                        let raw2 = drawingBounds.minX + 12 + CGFloat(second.1) * indentPerLevel - gapW - lanePanelShiftW
+                        return (raw2 - firstX) * zoomScale
+                    }()
+                    
+                    Debugger.log(
+                        "🛣️ LaneDiag(macOS) | scale=\(String(format: "%.4f", zoomScale)) bucket=\(bucket) | indentPxPerLevel=\(String(format: "%.2f", indentPxPerLevel)) indentW=\(fmt(indentPerLevel)) gapW=\(fmt(gapW)) panelShiftW=\(fmt(lanePanelShiftW)) | camX=\(fmt(camX)) minX=\(fmt(minX)) firstScreenX=\(String(format: "%.2f", firstScreenX)) | lanes=\(laneCount) nodes=\(nodes.count) | first(lvl=\(firstLvlVal))=\(firstTitle) \(String(firstUUID?.prefix(6) ?? "nil")) act=\(firstAct) count=\(firstCount) laneX=\(fmt(firstX)) raw=\(fmt(firstRaw)) sepTo2ndPx=\(String(format: "%.2f", sepToSecondPx))"
+                    )
+                    
+                    let laneSample = lanePairs.prefix(3).map { (u, lvl) -> String in
+                        let title = threads.first(where: { $0.uuid == u })?.title ?? "-"
+                        let raw = drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel - gapW - lanePanelShiftW
+                        return "lvl\(lvl) x\(fmt(raw)) \(String(title.prefix(10))) \(String(u.prefix(6)))"
+                    }.joined(separator: " | ")
+                    Debugger.log("🛣️ LaneDiag(macOS) | laneSample: \(laneSample)")
+                    
+                    if let fu = firstUUID, firstCount > 0 {
+                        let sampleNodes = nodes.filter { $0.threadUUID == fu }.prefix(5)
+                        for n in sampleNodes {
+                            let r = records[n.recordIndex]
+                            let cardLvl = levelByRecordIndex[n.recordIndex] ?? -1
+                            let refs = r.threadRefs ?? []
+                            let times = refs.map { u in
+                                let t = lastActivityByThreadUUID[u] ?? ""
+                                return "\(u.prefix(6)):\(t)"
+                            }.joined(separator: ",")
+                            let spanPx = (n.rectMinX - n.laneX) * zoomScale
+                            Debugger.log(
+                                "🛣️ LaneFirst(macOS) | rec#\(n.recordIndex) uuid=\(String(r.uuid.prefix(6))) type=\(r.type.rawValue) cardLvl=\(cardLvl) refs=\(refs) times=[\(times)] laneX=\(fmt(n.laneX)) rectMinX=\(fmt(n.rectMinX)) spanPx=\(String(format: "%.1f", spanPx))"
+                            )
+                        }
+                    }
                 }
             }
             
