@@ -35,6 +35,11 @@ struct EventListCamera: Equatable {
 
 fileprivate let eventListDecorVisibilityEpsilon: CGFloat = 0.001
 
+/// 泳道 pseudo UUID：用于“无 Thread / refs 全部失效”的独立泳道
+/// - Note: 仅用于绘制/分组，不会写入数据文件
+fileprivate let eventListUnthreadedLaneUUID: String = "__lane_unthreaded__"
+fileprivate let eventListUnthreadedLaneTitle: String = "无Thread"
+
 /// 圆圈装饰可见度：1=完全显示，0=完全隐藏（用于“缩放<100% 时圆圈消失”）
 /// - 当 zoomScale < 1.0：开始淡出并以圆心缩小
 /// - fadeEnd: 缩小到该比例后认为完全消失（越接近 0，越“更晚才完全消失”）
@@ -1372,7 +1377,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         }
 
         for (idx, t) in sorted.enumerated() {
-            levelByThreadUUID[t.uuid] = idx
+            // 方案一（无Thread泳道放最左）：为无Thread预留 level=0，真实 Thread 从 level=1 开始
+            levelByThreadUUID[t.uuid] = idx + 1
         }
     }
 
@@ -1388,7 +1394,10 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             let level: Int = {
                 guard let refs = r.threadRefs, !refs.isEmpty else { return 0 }
                 recordsWithRefs += 1
-                return refs.compactMap { levelByThreadUUID[$0] }.max() ?? 0
+                let knownLevels = refs.compactMap { levelByThreadUUID[$0] }
+                // refs 全部失效（threads 中找不到）：归入“无Thread泳道”（level=0）
+                guard !knownLevels.isEmpty else { return 0 }
+                return knownLevels.max() ?? 0
             }()
             levelByRecordIndex[i] = level
         }
@@ -2854,8 +2863,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             // 竖向泳道主干线：贯穿整个内容高度（在视口内呈现为“贯穿上下”）
             // - 以 thread 的 level 对应泳道为准
             // - 不再只连接相邻节点（避免出现“只画一段”的视觉）
-            let lanePairs = levelByThreadUUID
-                .sorted { $0.value < $1.value } // 按 level 从左到右
+            // 方案一：无Thread泳道放最左（level=0），真实 Thread 从 level=1 开始
+            var lanePairs: [(key: String, value: Int)] = [(key: eventListUnthreadedLaneUUID, value: 0)]
+            lanePairs.append(contentsOf: levelByThreadUUID.sorted { $0.value < $1.value }) // 按 level 从左到右
             for (uuid, _) in lanePairs {
                 guard let lx = laneX(for: uuid) else { continue }
                 context.beginPath()
@@ -2872,14 +2882,22 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 let rectMinX: CGFloat
             }
             
-            func mainThreadUUID(for recordIndex: Int) -> String? {
-                guard recordIndex >= 0, recordIndex < records.count else { return nil }
-                guard let refs = records[recordIndex].threadRefs, !refs.isEmpty else { return nil }
-                var bestUUID: String? = nil
-                var bestTime: String = ""
-                for uuid in refs {
+            /// 为记录选择其“主泳道”
+            /// - 无 threadRefs / refs 全部失效：归入无Thread泳道
+            /// - refs 含多个已知 Thread：选 lastActivity 最大者（与旧逻辑一致）
+            func mainThreadUUID(for recordIndex: Int) -> String {
+                guard recordIndex >= 0, recordIndex < records.count else { return eventListUnthreadedLaneUUID }
+                let refs = records[recordIndex].threadRefs ?? []
+                guard !refs.isEmpty else { return eventListUnthreadedLaneUUID }
+                
+                let knownRefs = refs.filter { levelByThreadUUID[$0] != nil }
+                guard !knownRefs.isEmpty else { return eventListUnthreadedLaneUUID }
+                
+                var bestUUID: String = knownRefs[0]
+                var bestTime: String = lastActivityByThreadUUID[bestUUID] ?? ""
+                for uuid in knownRefs {
                     let t = lastActivityByThreadUUID[uuid] ?? ""
-                    if bestUUID == nil || t > bestTime || (t == bestTime && uuid < (bestUUID ?? "")) {
+                    if t > bestTime || (t == bestTime && uuid < bestUUID) {
                         bestUUID = uuid
                         bestTime = t
                     }
@@ -2888,7 +2906,13 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             }
             
             func laneX(for threadUUID: String) -> CGFloat? {
-                guard let lvl = levelByThreadUUID[threadUUID] else { return nil }
+                let lvl: Int
+                if threadUUID == eventListUnthreadedLaneUUID {
+                    lvl = 0
+                } else {
+                    guard let l = levelByThreadUUID[threadUUID] else { return nil }
+                    lvl = l
+                }
                 // 泳道线位于“负 X 的 lane panel”中：raw 额外减去 lanePanelShiftW
                 let raw = drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel - gapW - lanePanelShiftW
                 return raw
@@ -2898,6 +2922,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             nodes.reserveCapacity(64)
             
             var includedRecordIndices = Set<Int>()
+            var visibleScrollingRecordIndices: [Int] = []
+            visibleScrollingRecordIndices.reserveCapacity(64)
             
             // 1) 先收集“随内容滚动”的可见 records（排除 pinned/anchored，避免重复）
             for (displayIndex, item) in displayItems.enumerated() {
@@ -2918,9 +2944,12 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 )
                 if itemRect.minY > bottomWorld { break }
                 guard itemRect.maxY >= topWorld && itemRect.minY <= bottomWorld else { continue }
+
+                // 记录可见集合：用于 lane0 “混分组”诊断（无 threadRefs / orphan refs 也要统计）
+                visibleScrollingRecordIndices.append(recordIndex)
                 
-                guard let t = mainThreadUUID(for: recordIndex),
-                      let lx = laneX(for: t) else { continue }
+                let t = mainThreadUUID(for: recordIndex)
+                guard let lx = laneX(for: t) else { continue }
                 
                 nodes.append(ThreadNode(
                     recordIndex: recordIndex,
@@ -2938,8 +2967,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                     guard recordIndex >= 0, recordIndex < records.count else { continue }
                     guard !includedRecordIndices.contains(recordIndex) else { continue }
                     let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: recordIndex, stackOffset: stackIdx)
-                    guard let t = mainThreadUUID(for: recordIndex),
-                          let lx = laneX(for: t) else { continue }
+                    let t = mainThreadUUID(for: recordIndex)
+                    guard let lx = laneX(for: t) else { continue }
                     nodes.append(ThreadNode(
                         recordIndex: recordIndex,
                         threadUUID: t,
@@ -2957,8 +2986,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                     guard recordIndex >= 0, recordIndex < records.count else { continue }
                     guard !includedRecordIndices.contains(recordIndex) else { continue }
                     let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: recordIndex, stackOffset: stackIdx)
-                    guard let t = mainThreadUUID(for: recordIndex),
-                          let lx = laneX(for: t) else { continue }
+                    let t = mainThreadUUID(for: recordIndex)
+                    guard let lx = laneX(for: t) else { continue }
                     nodes.append(ThreadNode(
                         recordIndex: recordIndex,
                         threadUUID: t,
@@ -2978,8 +3007,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                !pinnedTopIndices.contains(aIndex),
                !pinnedBottomIndices.contains(aIndex) {
                 let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
-                if let t = mainThreadUUID(for: aIndex),
-                   let lx = laneX(for: t) {
+                let t = mainThreadUUID(for: aIndex)
+                if let lx = laneX(for: t) {
                     nodes.append(ThreadNode(
                         recordIndex: aIndex,
                         threadUUID: t,
@@ -3032,7 +3061,11 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                     
                     func fmt(_ v: CGFloat) -> String { String(format: "%.3f", v) }
                     
-                    let firstTitle = firstUUID.flatMap { u in threads.first(where: { $0.uuid == u })?.title } ?? "-"
+                    let firstTitle: String = {
+                        guard let u = firstUUID else { return "-" }
+                        if u == eventListUnthreadedLaneUUID { return eventListUnthreadedLaneTitle }
+                        return threads.first(where: { $0.uuid == u })?.title ?? "-"
+                    }()
                     let firstAct = firstUUID.flatMap { u in lastActivityByThreadUUID[u] } ?? ""
                     let firstLvlVal = firstLvl ?? -1
                     
@@ -3060,11 +3093,93 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                     )
                     
                     let laneSample = lanePairs.prefix(3).map { (u, lvl) -> String in
-                        let title = threads.first(where: { $0.uuid == u })?.title ?? "-"
+                        let title: String = {
+                            if u == eventListUnthreadedLaneUUID { return eventListUnthreadedLaneTitle }
+                            return threads.first(where: { $0.uuid == u })?.title ?? "-"
+                        }()
                         let raw = drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel - gapW - lanePanelShiftW
                         return "lvl\(lvl) x\(fmt(raw)) \(String(title.prefix(10))) \(String(u.prefix(6)))"
                     }.joined(separator: " | ")
                     Debugger.log("🛣️ LaneDiag(iOS) | laneSample: \(laneSample)")
+
+                    // lane0 混分组诊断：cardLvl=0 的可见记录中，区分
+                    // - 无 threadRefs（真正“无 Thread”）
+                    // - threadRefs 存在但 threads 中找不到（orphan refs）
+                    // - 归属 lane0 Thread（firstUUID）
+                    do {
+                        var seen = Set<Int>()
+                        seen.reserveCapacity(
+                            visibleScrollingRecordIndices.count
+                                + pinnedTopIndices.count
+                                + pinnedBottomIndices.count
+                                + 4
+                        )
+
+                        var lvl0Total = 0
+                        var lvl0NoRefs = 0
+                        var lvl0OrphanRefs = 0
+                        var lvl0KnownRefs = 0
+
+                        var sampleNoRefs: [String] = []
+                        var sampleOrphan: [String] = []
+                        var sampleKnownRefs: [String] = []
+
+                        func pushSample(_ arr: inout [String], _ s: String) {
+                            if arr.count < 3 { arr.append(s) }
+                        }
+
+                        func classify(_ recordIndex: Int) {
+                            guard recordIndex >= 0, recordIndex < records.count else { return }
+                            if seen.contains(recordIndex) { return }
+                            seen.insert(recordIndex)
+
+                            let r = records[recordIndex]
+                            let cardLvl = levelByRecordIndex[recordIndex] ?? 0
+                            guard cardLvl == 0 else { return }
+
+                            lvl0Total += 1
+
+                            let refs = r.threadRefs ?? []
+                            if refs.isEmpty {
+                                lvl0NoRefs += 1
+                                pushSample(&sampleNoRefs, "rec#\(recordIndex) \(String(r.uuid.prefix(6))) type=\(r.type.rawValue) time=\(r.time)")
+                                return
+                            }
+
+                            let knownLevels = refs.compactMap { levelByThreadUUID[$0] }
+                            if knownLevels.isEmpty {
+                                lvl0OrphanRefs += 1
+                                let refSample = refs.prefix(3).map { String($0.prefix(6)) }.joined(separator: ",")
+                                pushSample(&sampleOrphan, "rec#\(recordIndex) \(String(r.uuid.prefix(6))) type=\(r.type.rawValue) refs=[\(refSample)]")
+                                return
+                            }
+
+                            // 正常情况下：已知 Thread 的记录应当被分到 level>=1，不应出现在 lvl0。
+                            // 若这里计数>0，说明 level 计算或 threads/ref 数据存在异常。
+                            lvl0KnownRefs += 1
+                            let main = mainThreadUUID(for: recordIndex)
+                            let refSample = refs.prefix(3).map { String($0.prefix(6)) }.joined(separator: ",")
+                            pushSample(&sampleKnownRefs, "rec#\(recordIndex) \(String(r.uuid.prefix(6))) type=\(r.type.rawValue) main=\(String(main.prefix(6))) refs=[\(refSample)]")
+                        }
+
+                        for i in visibleScrollingRecordIndices { classify(i) }
+                        for i in pinnedTopIndices { classify(i) }
+                        for i in pinnedBottomIndices { classify(i) }
+                        if let aIndex = anchoredIndex, anchoredEdge != .none { classify(aIndex) }
+
+                        Debugger.log(
+                            "🛣️ LaneMix(iOS) | lvl0 total=\(lvl0Total) noRefs=\(lvl0NoRefs) orphanRefs=\(lvl0OrphanRefs) knownRefs=\(lvl0KnownRefs)"
+                        )
+                        if !sampleNoRefs.isEmpty {
+                            Debugger.log("🛣️ LaneMix(iOS) | sampleNoRefs: \(sampleNoRefs.joined(separator: " | "))")
+                        }
+                        if !sampleOrphan.isEmpty {
+                            Debugger.log("🛣️ LaneMix(iOS) | sampleOrphan: \(sampleOrphan.joined(separator: " | "))")
+                        }
+                        if !sampleKnownRefs.isEmpty {
+                            Debugger.log("🛣️ LaneMix(iOS) | sampleKnownRefs: \(sampleKnownRefs.joined(separator: " | "))")
+                        }
+                    }
                     
                     if let fu = firstUUID, firstCount > 0 {
                         let sampleNodes = nodes.filter { $0.threadUUID == fu }.prefix(5)
@@ -3865,7 +3980,8 @@ class EventListDrawViewMac: NSView {
             return a.title < b.title
         }
         for (idx, t) in sorted.enumerated() {
-            levelByThreadUUID[t.uuid] = idx
+            // 方案一（无Thread泳道放最左）：为无Thread预留 level=0，真实 Thread 从 level=1 开始
+            levelByThreadUUID[t.uuid] = idx + 1
         }
     }
 
@@ -3879,7 +3995,10 @@ class EventListDrawViewMac: NSView {
             let level: Int = {
                 guard let refs = r.threadRefs, !refs.isEmpty else { return 0 }
                 recordsWithRefs += 1
-                return refs.compactMap { levelByThreadUUID[$0] }.max() ?? 0
+                let knownLevels = refs.compactMap { levelByThreadUUID[$0] }
+                // refs 全部失效（threads 中找不到）：归入“无Thread泳道”（level=0）
+                guard !knownLevels.isEmpty else { return 0 }
+                return knownLevels.max() ?? 0
             }()
             levelByRecordIndex[i] = level
         }
@@ -5267,8 +5386,9 @@ class EventListDrawViewMac: NSView {
             context.setLineJoin(.round)
             
             // 竖向泳道主干线：贯穿整个内容高度（在视口内呈现为“贯穿上下”）
-            let lanePairs = levelByThreadUUID
-                .sorted { $0.value < $1.value }
+            // 方案一：无Thread泳道放最左（level=0），真实 Thread 从 level=1 开始
+            var lanePairs: [(key: String, value: Int)] = [(key: eventListUnthreadedLaneUUID, value: 0)]
+            lanePairs.append(contentsOf: levelByThreadUUID.sorted { $0.value < $1.value })
             for (uuid, _) in lanePairs {
                 guard let lx = laneX(for: uuid) else { continue }
                 context.beginPath()
@@ -5285,14 +5405,22 @@ class EventListDrawViewMac: NSView {
                 let rectMinX: CGFloat
             }
             
-            func mainThreadUUID(for recordIndex: Int) -> String? {
-                guard recordIndex >= 0, recordIndex < records.count else { return nil }
-                guard let refs = records[recordIndex].threadRefs, !refs.isEmpty else { return nil }
-                var bestUUID: String? = nil
-                var bestTime: String = ""
-                for uuid in refs {
+            /// 为记录选择其“主泳道”
+            /// - 无 threadRefs / refs 全部失效：归入无Thread泳道
+            /// - refs 含多个已知 Thread：选 lastActivity 最大者（与旧逻辑一致）
+            func mainThreadUUID(for recordIndex: Int) -> String {
+                guard recordIndex >= 0, recordIndex < records.count else { return eventListUnthreadedLaneUUID }
+                let refs = records[recordIndex].threadRefs ?? []
+                guard !refs.isEmpty else { return eventListUnthreadedLaneUUID }
+
+                let knownRefs = refs.filter { levelByThreadUUID[$0] != nil }
+                guard !knownRefs.isEmpty else { return eventListUnthreadedLaneUUID }
+
+                var bestUUID: String = knownRefs[0]
+                var bestTime: String = lastActivityByThreadUUID[bestUUID] ?? ""
+                for uuid in knownRefs {
                     let t = lastActivityByThreadUUID[uuid] ?? ""
-                    if bestUUID == nil || t > bestTime || (t == bestTime && uuid < (bestUUID ?? "")) {
+                    if t > bestTime || (t == bestTime && uuid < bestUUID) {
                         bestUUID = uuid
                         bestTime = t
                     }
@@ -5301,7 +5429,13 @@ class EventListDrawViewMac: NSView {
             }
             
             func laneX(for threadUUID: String) -> CGFloat? {
-                guard let lvl = levelByThreadUUID[threadUUID] else { return nil }
+                let lvl: Int
+                if threadUUID == eventListUnthreadedLaneUUID {
+                    lvl = 0
+                } else {
+                    guard let l = levelByThreadUUID[threadUUID] else { return nil }
+                    lvl = l
+                }
                 let raw = drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel - gapW - lanePanelShiftW
                 return raw
             }
@@ -5309,6 +5443,8 @@ class EventListDrawViewMac: NSView {
             var nodes: [ThreadNode] = []
             nodes.reserveCapacity(64)
             var includedRecordIndices = Set<Int>()
+            var visibleScrollingRecordIndices: [Int] = []
+            visibleScrollingRecordIndices.reserveCapacity(64)
             
             // 1) 先收集“随内容滚动”的可见 records（排除 pinned/anchored，避免重复）
             for (displayIndex, item) in displayItems.enumerated() {
@@ -5325,9 +5461,12 @@ class EventListDrawViewMac: NSView {
                 
                 if itemRect.minY > bottomWorld { break }
                 guard itemRect.maxY >= topWorld && itemRect.minY <= bottomWorld else { continue }
+
+                // 记录可见集合：用于 lane0 “混分组”诊断（无 threadRefs / orphan refs 也要统计）
+                visibleScrollingRecordIndices.append(recordIndex)
                 
-                guard let t = mainThreadUUID(for: recordIndex),
-                      let lx = laneX(for: t) else { continue }
+                let t = mainThreadUUID(for: recordIndex)
+                guard let lx = laneX(for: t) else { continue }
                 
                 nodes.append(ThreadNode(
                     recordIndex: recordIndex,
@@ -5345,8 +5484,8 @@ class EventListDrawViewMac: NSView {
                     guard recordIndex >= 0, recordIndex < records.count else { continue }
                     guard !includedRecordIndices.contains(recordIndex) else { continue }
                     let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: recordIndex, stackOffset: stackIdx)
-                    guard let t = mainThreadUUID(for: recordIndex),
-                          let lx = laneX(for: t) else { continue }
+                    let t = mainThreadUUID(for: recordIndex)
+                    guard let lx = laneX(for: t) else { continue }
                     nodes.append(ThreadNode(
                         recordIndex: recordIndex,
                         threadUUID: t,
@@ -5364,8 +5503,8 @@ class EventListDrawViewMac: NSView {
                     guard recordIndex >= 0, recordIndex < records.count else { continue }
                     guard !includedRecordIndices.contains(recordIndex) else { continue }
                     let pinnedRect = anchoredPinnedRectBottom(in: drawingBounds, recordIndex: recordIndex, stackOffset: stackIdx)
-                    guard let t = mainThreadUUID(for: recordIndex),
-                          let lx = laneX(for: t) else { continue }
+                    let t = mainThreadUUID(for: recordIndex)
+                    guard let lx = laneX(for: t) else { continue }
                     nodes.append(ThreadNode(
                         recordIndex: recordIndex,
                         threadUUID: t,
@@ -5385,8 +5524,8 @@ class EventListDrawViewMac: NSView {
                !pinnedTopIndices.contains(aIndex),
                !pinnedBottomIndices.contains(aIndex) {
                 let pinnedRect = anchoredPinnedRect(in: drawingBounds, recordIndex: aIndex)
-                if let t = mainThreadUUID(for: aIndex),
-                   let lx = laneX(for: t) {
+                let t = mainThreadUUID(for: aIndex)
+                if let lx = laneX(for: t) {
                     nodes.append(ThreadNode(
                         recordIndex: aIndex,
                         threadUUID: t,
@@ -5439,7 +5578,11 @@ class EventListDrawViewMac: NSView {
                     
                     func fmt(_ v: CGFloat) -> String { String(format: "%.3f", v) }
                     
-                    let firstTitle = firstUUID.flatMap { u in threads.first(where: { $0.uuid == u })?.title } ?? "-"
+                    let firstTitle: String = {
+                        guard let u = firstUUID else { return "-" }
+                        if u == eventListUnthreadedLaneUUID { return eventListUnthreadedLaneTitle }
+                        return threads.first(where: { $0.uuid == u })?.title ?? "-"
+                    }()
                     let firstAct = firstUUID.flatMap { u in lastActivityByThreadUUID[u] } ?? ""
                     let firstLvlVal = firstLvl ?? -1
                     
@@ -5467,11 +5610,93 @@ class EventListDrawViewMac: NSView {
                     )
                     
                     let laneSample = lanePairs.prefix(3).map { (u, lvl) -> String in
-                        let title = threads.first(where: { $0.uuid == u })?.title ?? "-"
+                        let title: String = {
+                            if u == eventListUnthreadedLaneUUID { return eventListUnthreadedLaneTitle }
+                            return threads.first(where: { $0.uuid == u })?.title ?? "-"
+                        }()
                         let raw = drawingBounds.minX + 12 + CGFloat(lvl) * indentPerLevel - gapW - lanePanelShiftW
                         return "lvl\(lvl) x\(fmt(raw)) \(String(title.prefix(10))) \(String(u.prefix(6)))"
                     }.joined(separator: " | ")
                     Debugger.log("🛣️ LaneDiag(macOS) | laneSample: \(laneSample)")
+
+                    // lane0 混分组诊断：cardLvl=0 的可见记录中，区分
+                    // - 无 threadRefs（真正“无 Thread”）
+                    // - threadRefs 存在但 threads 中找不到（orphan refs）
+                    // - 归属 lane0 Thread（firstUUID）
+                    do {
+                        var seen = Set<Int>()
+                        seen.reserveCapacity(
+                            visibleScrollingRecordIndices.count
+                                + pinnedTopIndices.count
+                                + pinnedBottomIndices.count
+                                + 4
+                        )
+
+                        var lvl0Total = 0
+                        var lvl0NoRefs = 0
+                        var lvl0OrphanRefs = 0
+                        var lvl0KnownRefs = 0
+
+                        var sampleNoRefs: [String] = []
+                        var sampleOrphan: [String] = []
+                        var sampleKnownRefs: [String] = []
+
+                        func pushSample(_ arr: inout [String], _ s: String) {
+                            if arr.count < 3 { arr.append(s) }
+                        }
+
+                        func classify(_ recordIndex: Int) {
+                            guard recordIndex >= 0, recordIndex < records.count else { return }
+                            if seen.contains(recordIndex) { return }
+                            seen.insert(recordIndex)
+
+                            let r = records[recordIndex]
+                            let cardLvl = levelByRecordIndex[recordIndex] ?? 0
+                            guard cardLvl == 0 else { return }
+
+                            lvl0Total += 1
+
+                            let refs = r.threadRefs ?? []
+                            if refs.isEmpty {
+                                lvl0NoRefs += 1
+                                pushSample(&sampleNoRefs, "rec#\(recordIndex) \(String(r.uuid.prefix(6))) type=\(r.type.rawValue) time=\(r.time)")
+                                return
+                            }
+
+                            let knownLevels = refs.compactMap { levelByThreadUUID[$0] }
+                            if knownLevels.isEmpty {
+                                lvl0OrphanRefs += 1
+                                let refSample = refs.prefix(3).map { String($0.prefix(6)) }.joined(separator: ",")
+                                pushSample(&sampleOrphan, "rec#\(recordIndex) \(String(r.uuid.prefix(6))) type=\(r.type.rawValue) refs=[\(refSample)]")
+                                return
+                            }
+
+                            // 正常情况下：已知 Thread 的记录应当被分到 level>=1，不应出现在 lvl0。
+                            // 若这里计数>0，说明 level 计算或 threads/ref 数据存在异常。
+                            lvl0KnownRefs += 1
+                            let main = mainThreadUUID(for: recordIndex)
+                            let refSample = refs.prefix(3).map { String($0.prefix(6)) }.joined(separator: ",")
+                            pushSample(&sampleKnownRefs, "rec#\(recordIndex) \(String(r.uuid.prefix(6))) type=\(r.type.rawValue) main=\(String(main.prefix(6))) refs=[\(refSample)]")
+                        }
+
+                        for i in visibleScrollingRecordIndices { classify(i) }
+                        for i in pinnedTopIndices { classify(i) }
+                        for i in pinnedBottomIndices { classify(i) }
+                        if let aIndex = anchoredIndex, anchoredEdge != .none { classify(aIndex) }
+
+                        Debugger.log(
+                            "🛣️ LaneMix(macOS) | lvl0 total=\(lvl0Total) noRefs=\(lvl0NoRefs) orphanRefs=\(lvl0OrphanRefs) knownRefs=\(lvl0KnownRefs)"
+                        )
+                        if !sampleNoRefs.isEmpty {
+                            Debugger.log("🛣️ LaneMix(macOS) | sampleNoRefs: \(sampleNoRefs.joined(separator: " | "))")
+                        }
+                        if !sampleOrphan.isEmpty {
+                            Debugger.log("🛣️ LaneMix(macOS) | sampleOrphan: \(sampleOrphan.joined(separator: " | "))")
+                        }
+                        if !sampleKnownRefs.isEmpty {
+                            Debugger.log("🛣️ LaneMix(macOS) | sampleKnownRefs: \(sampleKnownRefs.joined(separator: " | "))")
+                        }
+                    }
                     
                     if let fu = firstUUID, firstCount > 0 {
                         let sampleNodes = nodes.filter { $0.threadUUID == fu }.prefix(5)
