@@ -248,6 +248,68 @@ enum EventListCanvasWorldList {
         return out
     }
 
+    /// 计算“与视口相交”的 displayIndex 区间（用于虚拟化渲染/统计/可见性诊断）
+    /// - Note: displayBaseMinY 单调递增，因此可用二分把 O(N) 扫描降为 O(logN + V)（V=可见行数）
+    static func visibleDisplayIndexRange(
+        drawingBoundsWorld: CGRect,
+        topWorld: CGFloat,
+        bottomWorld: CGFloat,
+        displayItems: [EventListDisplayItem],
+        displayBaseMinY: [CGFloat],
+        dateHeaderHeight: CGFloat
+    ) -> Range<Int> {
+        let n = min(displayItems.count, displayBaseMinY.count)
+        guard n > 0 else { return 0..<0 }
+
+        let top = min(topWorld, bottomWorld)
+        let bottom = max(topWorld, bottomWorld)
+
+        func itemHeight(_ item: EventListDisplayItem) -> CGFloat {
+            switch item {
+            case .dateHeader:
+                return dateHeaderHeight
+            case .record:
+                return EventEntity.itemHeight
+            }
+        }
+
+        func itemMinY(_ idx: Int) -> CGFloat {
+            drawingBoundsWorld.minY + displayBaseMinY[idx]
+        }
+
+        func itemMaxY(_ idx: Int) -> CGFloat {
+            itemMinY(idx) + itemHeight(displayItems[idx])
+        }
+
+        // start: 第一个满足 maxY >= top 的 index（即不再完全在 topWorld 之上）
+        var lo = 0
+        var hi = n
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            if itemMaxY(mid) < top {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        let start = lo
+
+        // end: 第一个满足 minY > bottom 的 index（对应旧循环中的 break 条件）
+        lo = start
+        hi = n
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            if itemMinY(mid) <= bottom {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        let end = lo
+
+        return start..<end
+    }
+
     /// 绘制“随内容滚动”的可见行（日期Header + Record行）
     /// - File: Thread_Ver_0/EventMap/EventList.swift (called from draw world closure)
     /// - Purpose: 抽离虚拟化渲染主循环，减少 EventList.swift 体积与分支差异
@@ -272,39 +334,32 @@ enum EventListCanvasWorldList {
         var visibleCount = 0
         var skippedCount = 0
 
-        func displayItemHeight(_ item: EventListDisplayItem) -> CGFloat {
-            switch item {
-            case .dateHeader:
-                return dateHeaderHeight
-            case .record:
-                return EventEntity.itemHeight
-            }
-        }
+        let n = min(displayItems.count, displayBaseMinY.count)
+        guard n > 0 else { return (0, 0) }
 
-        for (displayIndex, item) in displayItems.enumerated() {
-            guard displayIndex < displayBaseMinY.count else { break }
+        let visibleRange = visibleDisplayIndexRange(
+            drawingBoundsWorld: drawingBoundsWorld,
+            topWorld: topWorld,
+            bottomWorld: bottomWorld,
+            displayItems: displayItems,
+            displayBaseMinY: displayBaseMinY,
+            dateHeaderHeight: dateHeaderHeight
+        )
+        // 统计口径：窗口外 item 数（用于诊断；不影响绘制逻辑）
+        skippedCount = max(0, n - visibleRange.count)
+
+        for displayIndex in visibleRange {
+            let item = displayItems[displayIndex]
             let itemMinY = drawingBoundsWorld.minY + displayBaseMinY[displayIndex]
-            let itemH = displayItemHeight(item)
-            let indentX: CGFloat = {
-                if case .record(let recordIndex) = item { return indentWorldForRecordIndex(recordIndex) }
-                return 0
-            }()
-
-            let itemRect = CGRect(
-                x: drawingBoundsWorld.minX + 12 + indentX,
-                y: itemMinY,
-                width: drawingBoundsWorld.width - 24,
-                height: itemH
-            )
-
-            if itemRect.minY > bottomWorld { break }
-            guard itemRect.maxY >= topWorld && itemRect.minY <= bottomWorld else {
-                skippedCount += 1
-                continue
-            }
 
             switch item {
             case .dateHeader(let text):
+                let itemRect = CGRect(
+                    x: drawingBoundsWorld.minX + 12,
+                    y: itemMinY,
+                    width: drawingBoundsWorld.width - 24,
+                    height: dateHeaderHeight
+                )
                 #if os(iOS)
                 let paragraphStyle = NSMutableParagraphStyle()
                 paragraphStyle.alignment = .left
@@ -334,6 +389,13 @@ enum EventListCanvasWorldList {
                 }
 
                 guard recordIndex >= 0, recordIndex < records.count else { continue }
+                let indentX = indentWorldForRecordIndex(recordIndex)
+                let itemRect = CGRect(
+                    x: drawingBoundsWorld.minX + 12 + indentX,
+                    y: itemMinY,
+                    width: drawingBoundsWorld.width - 24,
+                    height: EventEntity.itemHeight
+                )
                 let record = records[recordIndex]
                 // 方案C：背景层/内容层拆分。背景随缩放开始染色，与圆圈 fadeEnd 使用同一 decorVisibility 映射。
                 let tintProgress = max(0, min(1, 1 - decorVisibility))

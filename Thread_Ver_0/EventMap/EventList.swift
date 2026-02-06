@@ -2826,25 +2826,18 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         let bottomWorld = contentOffset + viewportWorldSize().height
         
         var visibleIndices: [Int] = []
-        
-        for (displayIndex, item) in displayItems.enumerated() {
-            guard displayIndex < displayBaseMinY.count else { break }
-            let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex]
-            let indentX: CGFloat = {
-                if case .record(let recordIndex) = item { return indentWorld(for: recordIndex) }
-                return 0
-            }()
-            let itemRect = CGRect(
-                x: drawingBounds.minX + 12 + indentX,
-                y: itemMinY,
-                width: drawingBounds.width - 24,
-                height: displayItemHeight(item)
-            )
-            
-            if itemRect.minY > bottomWorld { break }
-            if itemRect.maxY < topWorld { continue }
-            
-            if case .record(let recordIndex) = item {
+
+        let visibleRange = EventListCanvasWorldList.visibleDisplayIndexRange(
+            drawingBoundsWorld: drawingBounds,
+            topWorld: topWorld,
+            bottomWorld: bottomWorld,
+            displayItems: displayItems,
+            displayBaseMinY: displayBaseMinY,
+            dateHeaderHeight: dateHeaderHeight
+        )
+        visibleIndices.reserveCapacity(min(64, visibleRange.count))
+        for displayIndex in visibleRange {
+            if case .record(let recordIndex) = displayItems[displayIndex] {
                 visibleIndices.append(recordIndex)
             }
         }
@@ -3094,9 +3087,16 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             visibleScrollingRecordIndices.reserveCapacity(64)
             
             // 1) 先收集“随内容滚动”的可见 records（排除 pinned/anchored，避免重复）
-            for (displayIndex, item) in displayItems.enumerated() {
-                guard displayIndex < displayBaseMinY.count else { break }
-                guard case .record(let recordIndex) = item else { continue }
+            let visibleDisplayRange = EventListCanvasWorldList.visibleDisplayIndexRange(
+                drawingBoundsWorld: drawingBounds,
+                topWorld: topWorld,
+                bottomWorld: bottomWorld,
+                displayItems: displayItems,
+                displayBaseMinY: displayBaseMinY,
+                dateHeaderHeight: dateHeaderHeight
+            )
+            for displayIndex in visibleDisplayRange {
+                guard case .record(let recordIndex) = displayItems[displayIndex] else { continue }
                 if (anchoredEdge != .none && anchoredIndex == recordIndex)
                     || pinnedTopIndices.contains(recordIndex)
                     || pinnedBottomIndices.contains(recordIndex) {
@@ -3110,8 +3110,6 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                     width: drawingBounds.width - 24,
                     height: EventEntity.itemHeight
                 )
-                if itemRect.minY > bottomWorld { break }
-                guard itemRect.maxY >= topWorld && itemRect.minY <= bottomWorld else { continue }
 
                 // 记录可见集合：用于 lane0 “混分组”诊断（无 threadRefs / orphan refs 也要统计）
                 visibleScrollingRecordIndices.append(recordIndex)
@@ -5570,19 +5568,18 @@ class EventListDrawViewMac: NSView {
         let bottomWorld = contentOffset + viewportWorldSize().height
         
         var visibleIndices: [Int] = []
-        
-        for (displayIndex, item) in displayItems.enumerated() {
-            guard displayIndex < displayBaseMinY.count else { break }
-            let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex]
-            let itemRect = CGRect(
-                x: drawingBounds.minX + 12,
-                y: itemMinY,
-                width: drawingBounds.width - 24,
-                height: displayItemHeight(item)
-            )
-            if itemRect.minY > bottomWorld { break }
-            if itemRect.maxY < topWorld { continue }
-            if case .record(let recordIndex) = item {
+
+        let visibleRange = EventListCanvasWorldList.visibleDisplayIndexRange(
+            drawingBoundsWorld: drawingBounds,
+            topWorld: topWorld,
+            bottomWorld: bottomWorld,
+            displayItems: displayItems,
+            displayBaseMinY: displayBaseMinY,
+            dateHeaderHeight: dateHeaderHeight
+        )
+        visibleIndices.reserveCapacity(min(64, visibleRange.count))
+        for displayIndex in visibleRange {
+            if case .record(let recordIndex) = displayItems[displayIndex] {
                 visibleIndices.append(recordIndex)
             }
         }
@@ -5723,9 +5720,21 @@ class EventListDrawViewMac: NSView {
             visibleScrollingRecordIndices.reserveCapacity(64)
             
             // 1) 先收集“随内容滚动”的可见 records（排除 pinned/anchored，避免重复）
-            for (displayIndex, item) in displayItems.enumerated() {
-                guard displayIndex < displayBaseMinY.count else { break }
-                guard case .record(let recordIndex) = item else { continue }
+            let visibleDisplayRange = EventListCanvasWorldList.visibleDisplayIndexRange(
+                drawingBoundsWorld: drawingBounds,
+                topWorld: topWorld,
+                bottomWorld: bottomWorld,
+                displayItems: displayItems,
+                displayBaseMinY: displayBaseMinY,
+                dateHeaderHeight: dateHeaderHeight
+            )
+            for displayIndex in visibleDisplayRange {
+                guard case .record(let recordIndex) = displayItems[displayIndex] else { continue }
+                if (anchoredEdge != .none && anchoredIndex == recordIndex)
+                    || pinnedTopIndices.contains(recordIndex)
+                    || pinnedBottomIndices.contains(recordIndex) {
+                    continue
+                }
                 
                 let itemMinY = drawingBounds.minY + displayBaseMinY[displayIndex]
                 let itemRect = CGRect(
@@ -5734,9 +5743,6 @@ class EventListDrawViewMac: NSView {
                     width: drawingBounds.width - 24,
                     height: EventEntity.itemHeight
                 )
-                
-                if itemRect.minY > bottomWorld { break }
-                guard itemRect.maxY >= topWorld && itemRect.minY <= bottomWorld else { continue }
 
                 // 记录可见集合：用于 lane0 “混分组”诊断（无 threadRefs / orphan refs 也要统计）
                 visibleScrollingRecordIndices.append(recordIndex)
