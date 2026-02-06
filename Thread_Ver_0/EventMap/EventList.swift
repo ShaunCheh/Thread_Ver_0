@@ -40,6 +40,11 @@ fileprivate let eventListDecorVisibilityEpsilon: CGFloat = 0.001
 fileprivate let eventListUnthreadedLaneUUID: String = "__lane_unthreaded__"
 fileprivate let eventListUnthreadedLaneTitle: String = "无Thread"
 
+/// 解锁过渡（FeatureScale 补齐 tween）期间是否禁用“列表内容区”交互
+/// - 含：pinch/magnify、双指平移、滚动、圆圈拖拽/点击等
+/// - 不含：HUD（顶部栏）交互仍可用
+fileprivate let eventListDisableListGesturesDuringUnlockTween: Bool = true
+
 /// 圆圈装饰可见度：1=完全显示，0=完全隐藏（用于“缩放<100% 时圆圈消失”）
 /// - 当 zoomScale < 1.0：开始淡出并以圆心缩小
 /// - fadeEnd: 缩小到该比例后认为完全消失（越接近 0，越“更晚才完全消失”）
@@ -503,8 +508,10 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     fileprivate private(set) var isZoomLocked: Bool = false
     /// 锁定时冻结的“语义缩放比例”（FeatureScale）
     private var lockedFeatureZoomScale: CGFloat = 1.0
-    /// 语义缩放口径（FeatureScale）：锁定时使用冻结值；未锁定时与 zoomScale 同步
-    private var featureZoomScale: CGFloat { isZoomLocked ? lockedFeatureZoomScale : zoomScale }
+    /// 解锁过渡：临时覆盖的 FeatureScale（用于从 lockedFeatureZoomScale 平滑补齐到 zoomScale）
+    private var featureZoomScaleOverride: CGFloat? = nil
+    /// 语义缩放口径（FeatureScale）：优先使用 override；否则锁定时使用冻结值；未锁定时与 zoomScale 同步
+    private var featureZoomScale: CGFloat { featureZoomScaleOverride ?? (isZoomLocked ? lockedFeatureZoomScale : zoomScale) }
     private let minZoomScale: CGFloat = 0.10
     private let maxZoomScale: CGFloat = 2.00
     fileprivate private(set) var isPinching: Bool = false
@@ -536,6 +543,19 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     private var zoomAnimToScale: CGFloat = 1.0
     private var zoomAnimAnchorScreen: CGPoint = .zero
     private var zoomAnimAnchorWorld: CGPoint = .zero
+
+    // MARK: - Unlock FeatureScale tween (iOS)
+    /// 解锁过渡动画：让 featureZoomScale 从“锁定冻结值”平滑补齐到当前 zoomScale，避免语义效果瞬切
+    private var unlockFeatureDisplayLink: CADisplayLink? = nil
+    private var unlockFeatureStartTime: CFTimeInterval = 0
+    private let unlockFeatureDuration: CFTimeInterval = 0.20
+    private var unlockFeatureFrom: CGFloat = 1.0
+    private var unlockFeatureTo: CGFloat = 1.0
+
+    private var isUnlockFeatureTweenActive: Bool { unlockFeatureDisplayLink != nil }
+    private var isListGesturesDisabledDuringUnlockTween: Bool {
+        eventListDisableListGesturesDuringUnlockTween && isUnlockFeatureTweenActive
+    }
 
     // MARK: - Horizontal bounce (iOS)
     private var offsetXDisplayLink: CADisplayLink? = nil
@@ -600,6 +620,12 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     private func stopZoomAnimation() {
         zoomDisplayLink?.invalidate()
         zoomDisplayLink = nil
+    }
+
+    private func stopUnlockFeatureTween() {
+        unlockFeatureDisplayLink?.invalidate()
+        unlockFeatureDisplayLink = nil
+        featureZoomScaleOverride = nil
     }
 
     private func stopOffsetXAnimation() {
@@ -787,6 +813,36 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
+    private func startUnlockFeatureTween(from: CGFloat, to: CGFloat) {
+        stopUnlockFeatureTween()
+        let f = max(0.0001, from)
+        let t = max(0.0001, to)
+        guard abs(f - t) > 0.0005 else { return }
+
+        unlockFeatureStartTime = CACurrentMediaTime()
+        unlockFeatureFrom = f
+        unlockFeatureTo = t
+        featureZoomScaleOverride = f
+
+        let link = CADisplayLink(target: self, selector: #selector(stepUnlockFeatureTween(_:)))
+        link.add(to: .main, forMode: .common)
+        unlockFeatureDisplayLink = link
+    }
+
+    @objc private func stepUnlockFeatureTween(_ link: CADisplayLink) {
+        let elapsed = max(0, link.timestamp - unlockFeatureStartTime)
+        let tt = max(0, min(1, elapsed / unlockFeatureDuration))
+        let x = CGFloat(tt)
+        let eased = x * x * (3 - 2 * x) // smoothstep
+        featureZoomScaleOverride = unlockFeatureFrom + (unlockFeatureTo - unlockFeatureFrom) * eased
+        setNeedsDisplay()
+
+        if tt >= 1 {
+            stopUnlockFeatureTween() // 清空 override，回到 featureZoomScale==zoomScale
+            setNeedsDisplay()
+        }
+    }
+
     @objc private func handlePinch(_ r: UIPinchGestureRecognizer) {
         let anchor = r.location(in: self)
         switch r.state {
@@ -957,6 +1013,12 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
 
     // MARK: - UIGestureRecognizerDelegate
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        // 解锁过渡期：禁用列表内容区的手势（HUD 不受影响）
+        if isListGesturesDisabledDuringUnlockTween {
+            if gestureRecognizer === pinchRecognizer { return false }
+            if gestureRecognizer === twoFingerPanRecognizer { return false }
+        }
+
         // 正在连线/圆圈交互时，禁止进入 pinch（避免状态冲突）
         if gestureRecognizer === pinchRecognizer {
             if linkingState != nil { return false }
@@ -1162,10 +1224,18 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     private func setZoomLocked(_ locked: Bool, source: String) {
         guard locked != isZoomLocked else { return }
         if locked {
-            // 锁定开启：冻结当前语义缩放状态（避免变成“100%列表缩小”）
-            lockedFeatureZoomScale = max(minZoomScale, min(maxZoomScale, zoomScale))
+            // 锁定开启：冻结“当前语义缩放状态”（若处于解锁过渡中，则以 override 为准）
+            let currentFeature = featureZoomScale
+            stopUnlockFeatureTween()
+            lockedFeatureZoomScale = max(minZoomScale, min(maxZoomScale, currentFeature))
+            isZoomLocked = true
+        } else {
+            // 解锁：启动一次性补齐 tween，让语义从冻结值平滑过渡到当前 zoomScale
+            let from = lockedFeatureZoomScale
+            let to = zoomScale
+            isZoomLocked = false
+            startUnlockFeatureTween(from: from, to: to)
         }
-        isZoomLocked = locked
 
         // 锁定切换时：语义缩放口径改变（laneMode/minX 等），需要重新 clamp 并回写外部 camera
         if !isZoomLocked {
@@ -2339,6 +2409,10 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             func handleMove(touch: UITouch, in view: UIView) {}
             func handleEnd(touch: UITouch) {}
         }
+        class DisabledDuringUnlockTweenResponder: TouchResponder {
+            func handleMove(touch: UITouch, in view: UIView) {}
+            func handleEnd(touch: UITouch) {}
+        }
         for touch in touches {
             let p = touch.location(in: self)
             if dispatchCanvasHudPointer(id: touch.hashValue, phase: .began, location: p) {
@@ -2357,6 +2431,12 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             
             // 分区：列表命中仅在“列表视口”内（栏目区域不参与列表交互）
             if touchLocation.y < listViewportTopYScreen() { continue }
+
+            // 解锁过渡期：禁用列表内容区交互（吞掉触点，避免触发滚动/圆圈/连线等）
+            if isListGesturesDisabledDuringUnlockTween {
+                touchResponders[touch] = DisabledDuringUnlockTweenResponder()
+                continue
+            }
             
             // 最优先检测蓝色圆圈（图片预览）
             if let blueIndex = checkBlueCircleTap(at: touchLocation) {
@@ -2516,6 +2596,11 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 continue
             }
 
+            // 解锁过渡期：禁用列表内容区交互（HUD 已在上面处理）
+            if isListGesturesDisabledDuringUnlockTween, p.y >= listViewportTopYScreen() {
+                continue
+            }
+
             guard let responder = touchResponders[touch] else {
                 Debugger.error("⚠️ [触摸移动] Touch ID: \(touch.hashValue) 没有对应的响应者")
                 continue
@@ -2546,6 +2631,28 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 _ = dispatchCanvasHudPointer(id: touch.hashValue, phase: .ended, location: p)
                 latestTouchPositions.removeValue(forKey: touch)
                 touchResponders.removeValue(forKey: touch)
+                setNeedsDisplay()
+                continue
+            }
+
+            // 解锁过渡期：禁用列表内容区交互（避免在 tween 期间触发圆圈连线/滚动等副作用）
+            if isListGesturesDisabledDuringUnlockTween, p.y >= listViewportTopYScreen() {
+                latestTouchPositions.removeValue(forKey: touch)
+                if let responder = touchResponders.removeValue(forKey: touch) {
+                    // 若是圆圈交互，清理连线状态（不写入 Edge）
+                    if responder is CircleResponder {
+                        removeLineState(for: touch)
+                        if var ls = linkingState, ls.mode == .green {
+                            ls.greenTouchCount = max(0, ls.greenTouchCount - 1)
+                            if ls.greenTouchCount == 0 {
+                                popLinking(ls.sourceUUID)
+                                linkingState = nil
+                            } else {
+                                linkingState = ls
+                            }
+                        }
+                    }
+                }
                 setNeedsDisplay()
                 continue
             }
@@ -2634,6 +2741,27 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 _ = dispatchCanvasHudPointer(id: touch.hashValue, phase: .cancelled, location: p)
                 latestTouchPositions.removeValue(forKey: touch)
                 touchResponders.removeValue(forKey: touch)
+                setNeedsDisplay()
+                continue
+            }
+
+            // 解锁过渡期：禁用列表内容区交互（取消触点，不触发任何列表副作用）
+            if isListGesturesDisabledDuringUnlockTween, p.y >= listViewportTopYScreen() {
+                latestTouchPositions.removeValue(forKey: touch)
+                if let responder = touchResponders.removeValue(forKey: touch) {
+                    if responder is CircleResponder {
+                        removeLineState(for: touch)
+                        if var ls = linkingState, ls.mode == .green {
+                            ls.greenTouchCount = max(0, ls.greenTouchCount - 1)
+                            if ls.greenTouchCount == 0 {
+                                popLinking(ls.sourceUUID)
+                                linkingState = nil
+                            } else {
+                                linkingState = ls
+                            }
+                        }
+                    }
+                }
                 setNeedsDisplay()
                 continue
             }
@@ -3529,14 +3657,27 @@ class EventListDrawViewMac: NSView {
     fileprivate private(set) var isZoomLocked: Bool = false
     /// 锁定时冻结的“语义缩放比例”（FeatureScale）
     private var lockedFeatureZoomScale: CGFloat = 1.0
-    /// 语义缩放口径（FeatureScale）：锁定时使用冻结值；未锁定时与 zoomScale 同步
-    private var featureZoomScale: CGFloat { isZoomLocked ? lockedFeatureZoomScale : zoomScale }
+    /// 解锁过渡：临时覆盖的 FeatureScale（用于从 lockedFeatureZoomScale 平滑补齐到 zoomScale）
+    private var featureZoomScaleOverride: CGFloat? = nil
+    /// 语义缩放口径（FeatureScale）：优先使用 override；否则锁定时使用冻结值；未锁定时与 zoomScale 同步
+    private var featureZoomScale: CGFloat { featureZoomScaleOverride ?? (isZoomLocked ? lockedFeatureZoomScale : zoomScale) }
     private let minZoomScale: CGFloat = 0.10
     private let maxZoomScale: CGFloat = 2.00
     fileprivate private(set) var isMagnifying: Bool = false
     fileprivate private(set) var isPanning: Bool = false
     private var contentOffsetX: CGFloat = 0
     var onCameraChanged: ((EventListCamera) -> Void)? = nil
+
+    // MARK: - Unlock FeatureScale tween (macOS)
+    private var unlockFeatureTimer: Timer? = nil
+    private var unlockFeatureStartTime: TimeInterval = 0
+    private let unlockFeatureDuration: TimeInterval = 0.20
+    private var unlockFeatureFrom: CGFloat = 1.0
+    private var unlockFeatureTo: CGFloat = 1.0
+    private var isUnlockFeatureTweenActive: Bool { unlockFeatureTimer != nil }
+    private var isListGesturesDisabledDuringUnlockTween: Bool {
+        eventListDisableListGesturesDuringUnlockTween && isUnlockFeatureTweenActive
+    }
     
     // MARK: - HUD (macOS, screen-space) - TopBar “栏目” (CanvasUI 方案A)
     private let canvasHudID: CanvasUIID = CanvasUIID(raw: "eventlist.hud")
@@ -3611,9 +3752,18 @@ class EventListDrawViewMac: NSView {
     private func setZoomLocked(_ locked: Bool, source: String) {
         guard locked != isZoomLocked else { return }
         if locked {
-            lockedFeatureZoomScale = max(minZoomScale, min(maxZoomScale, zoomScale))
+            // 锁定开启：冻结“当前语义缩放状态”（若处于解锁过渡中，则以 override 为准）
+            let currentFeature = featureZoomScale
+            stopUnlockFeatureTween()
+            lockedFeatureZoomScale = max(minZoomScale, min(maxZoomScale, currentFeature))
+            isZoomLocked = true
+        } else {
+            // 解锁：启动一次性补齐 tween，让语义从冻结值平滑过渡到当前 zoomScale
+            let from = lockedFeatureZoomScale
+            let to = zoomScale
+            isZoomLocked = false
+            startUnlockFeatureTween(from: from, to: to)
         }
-        isZoomLocked = locked
 
         if !isZoomLocked {
             // 解锁：若当前已缩小进入 laneMode，则对齐到 laneModeMinOffsetX（方向2语义）
@@ -3796,6 +3946,41 @@ class EventListDrawViewMac: NSView {
     private func stopZoomTimer() {
         zoomTimer?.invalidate()
         zoomTimer = nil
+    }
+
+    private func stopUnlockFeatureTween() {
+        unlockFeatureTimer?.invalidate()
+        unlockFeatureTimer = nil
+        featureZoomScaleOverride = nil
+    }
+
+    private func startUnlockFeatureTween(from: CGFloat, to: CGFloat) {
+        stopUnlockFeatureTween()
+        let f = max(0.0001, from)
+        let t = max(0.0001, to)
+        guard abs(f - t) > 0.0005 else { return }
+
+        unlockFeatureStartTime = Date.timeIntervalSinceReferenceDate
+        unlockFeatureFrom = f
+        unlockFeatureTo = t
+        featureZoomScaleOverride = f
+        unlockFeatureTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            self?.stepUnlockFeatureTween()
+        }
+    }
+
+    private func stepUnlockFeatureTween() {
+        let elapsed = max(0, Date.timeIntervalSinceReferenceDate - unlockFeatureStartTime)
+        let tt = max(0, min(1, elapsed / unlockFeatureDuration))
+        let x = CGFloat(tt)
+        let eased = x * x * (3 - 2 * x) // smoothstep
+        featureZoomScaleOverride = unlockFeatureFrom + (unlockFeatureTo - unlockFeatureFrom) * eased
+        needsDisplay = true
+
+        if tt >= 1 {
+            stopUnlockFeatureTween() // 清空 override，回到 featureZoomScale==zoomScale
+            needsDisplay = true
+        }
     }
 
     private func setZoomScaleKeepingAnchor(_ newScale: CGFloat, anchorScreen: CGPoint, anchorWorld: CGPoint) {
@@ -4919,6 +5104,8 @@ class EventListDrawViewMac: NSView {
     @objc private func handlePan(_ r: NSPanGestureRecognizer) {
         // 缩放进行中：不允许同时平移
         if isMagnifying { return }
+        // 解锁过渡期：禁用列表内容区交互（HUD 不受影响）
+        if isListGesturesDisabledDuringUnlockTween { return }
 
         switch r.state {
         case .began:
@@ -4973,6 +5160,12 @@ class EventListDrawViewMac: NSView {
                 needsDisplay = true
                 return
             }
+        }
+
+        // 解锁过渡期：禁用列表内容区滚动（HUD 已在上面优先处理）
+        if isListGesturesDisabledDuringUnlockTween {
+            let loc = convert(event.locationInWindow, from: nil)
+            if loc.y >= listViewportTopYScreen() { return }
         }
         
         // 检查窗口是否有焦点，避免窗口切换时触发 NSXPCDecoder 错误
@@ -5084,6 +5277,9 @@ class EventListDrawViewMac: NSView {
     override func magnify(with event: NSEvent) {
         let anchor = convert(event.locationInWindow, from: nil)
         let anchorWorld = screenToWorld(anchor)
+
+        // 解锁过渡期：禁用列表内容区缩放（HUD 不受影响；缩放本质影响列表画面）
+        if isListGesturesDisabledDuringUnlockTween { return }
         
         // 连线/圆圈拖拽进行中：禁止进入缩放（与 iOS 语义对齐）
         if isCircleTouching || linkingState != nil { return }
@@ -5123,6 +5319,9 @@ class EventListDrawViewMac: NSView {
         
         // 分区：栏目区域不参与列表交互
         if clickLocation.y < listViewportTopYScreen() { return }
+
+        // 解锁过渡期：禁用列表内容区点击（HUD 不受影响）
+        if isListGesturesDisabledDuringUnlockTween { return }
 
         // 最优先检测蓝色圆圈（图片附件）
         if let blueIndex = checkBlueCircleTap(at: clickLocation) {
