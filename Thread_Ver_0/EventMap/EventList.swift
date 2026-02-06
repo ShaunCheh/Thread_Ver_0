@@ -499,6 +499,10 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     // MARK: - Zoom / World coordinates (iOS)
     /// 当前缩放比例（1.0=100%）
     fileprivate private(set) var zoomScale: CGFloat = 1.0
+    /// 缩放语义锁定：锁定时 pinch 仍会改变 zoomScale（画面缩放），但“语义缩放”冻结为 100%
+    fileprivate private(set) var isZoomLocked: Bool = false
+    /// 语义缩放口径：锁定时永远视为 100%（用于圆圈 fade、卡片 tint、泳道/缩进等）
+    private var featureZoomScale: CGFloat { isZoomLocked ? 1.0 : zoomScale }
     private let minZoomScale: CGFloat = 0.10
     private let maxZoomScale: CGFloat = 2.00
     fileprivate private(set) var isPinching: Bool = false
@@ -1115,6 +1119,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 align: .center,
                 useRoundedCorners: false,
                 zoomScale: zoomScale,
+                isZoomLocked: isZoomLocked,
                 threads: threads,
                 selectedThreadUUID: selectedThreadUUID,
                 selectedRecordType: selectedRecordType,
@@ -1132,6 +1137,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             setCameraFromExternal(.default, animated: false)
         case .refresh:
             if !isLoading { onRefreshRequested?() }
+        case .toggleZoomLock:
+            setZoomLocked(!isZoomLocked, source: "hud")
         case .toggleThreadDropdown, .toggleTypeDropdown, .closeDropdown, .threadPageUp, .threadPageDown:
             break
         case .selectThread(let uuid):
@@ -1141,6 +1148,25 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             selectedRecordType = t
             onFilterChanged?(selectedThreadUUID, selectedRecordType)
         }
+        setNeedsDisplay()
+    }
+
+    private func setZoomLocked(_ locked: Bool, source: String) {
+        guard locked != isZoomLocked else { return }
+        isZoomLocked = locked
+
+        // 锁定切换时：语义缩放口径改变（laneMode/minX 等），需要重新 clamp 并回写外部 camera
+        if !isZoomLocked {
+            // 解锁：若当前已缩小进入 laneMode，则对齐到 laneModeMinOffsetX（方向2语义）
+            let minX = laneModeMinOffsetX()
+            if minX < -0.0001 { contentOffsetX = minX }
+        }
+        clampOffsetsToBounds()
+        pinnedTopRecordUUIDs = computePinnedTopCandidates()
+        pinnedBottomRecordUUIDs = computePinnedBottomCandidates()
+
+        Debugger.log("🔒 zoomLock(iOS) | \(source) | locked=\(isZoomLocked) | scale=\(String(format: "%.4f", zoomScale)) offset=(\(String(format: "%.2f", contentOffsetX)), \(String(format: "%.2f", contentOffset)))")
+        onCameraChanged?(camera)
         setNeedsDisplay()
     }
 
@@ -1426,7 +1452,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
 
     private func indentWorldPerLevel() -> CGFloat {
         // 仅在缩小（scale<1）时引入缩进；缩小越多缩进越大
-        let s = max(zoomScale, 0.0001)
+        let s = max(featureZoomScale, 0.0001)
         if s >= 0.999 { return 0 }
         let denom = max(0.0001, 1 - minZoomScale)
         let t = max(0, min(1, (1 - s) / denom)) // 0..1
@@ -1441,7 +1467,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     ///   1) 相机 X 方向允许的负 offset 范围（纯相机露出 lane panel）
     ///   2) 泳道线额外左移到 world 负 X（lanePanelShiftW）
     private func laneToCardGapWorld() -> CGFloat {
-        let s = max(zoomScale, 0.0001)
+        let s = max(featureZoomScale, 0.0001)
         if s >= 0.999 { return 0 }
         let gapPx: CGFloat = 10
         return gapPx / s
@@ -1650,7 +1676,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     
     /// 检测点击位置是否在某个绿色圆圈上
     private func checkCircleTap(at point: CGPoint) -> Int? {
-        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
+        if eventListDecorVisibility(zoomScale: featureZoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         let drawingWidth = customWidth ?? bounds.width
         let listH = viewportScreenSize().height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listH)
@@ -1719,7 +1745,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
 
     /// 检测点击位置是否在某个红色圆圈上
     private func checkRedCircleTap(at point: CGPoint) -> Int? {
-        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
+        if eventListDecorVisibility(zoomScale: featureZoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         let drawingWidth = customWidth ?? bounds.width
         let listH = viewportScreenSize().height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listH)
@@ -1797,7 +1823,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     
     /// 检测点击位置是否在某个橙色圆圈上（编辑）
     private func checkEditCircleTap(at point: CGPoint) -> Int? {
-        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
+        if eventListDecorVisibility(zoomScale: featureZoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         let drawingWidth = customWidth ?? bounds.width
         let listH = viewportScreenSize().height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listH)
@@ -1874,7 +1900,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// 检测点击位置是否在某个蓝色圆圈上（用于图片预览）
     /// - Returns: record索引，如果点击到蓝色圆圈
     private func checkBlueCircleTap(at point: CGPoint) -> Int? {
-        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
+        if eventListDecorVisibility(zoomScale: featureZoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         let drawingWidth = customWidth ?? bounds.width
         let listH = viewportScreenSize().height
         let drawingBounds = CGRect(x: 0, y: 0, width: drawingWidth, height: listH)
@@ -2186,7 +2212,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
 
     /// 计算圆圈中心位置，用于绘制连线
     private func circleCenter(for index: Int, in drawingBounds: CGRect) -> CGPoint? {
-        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
+        if eventListDecorVisibility(zoomScale: featureZoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         guard index >= 0 && index < records.count else { return nil }
         guard let u = uuidForIndex(index) else { return nil }
         // 顶部堆叠位置优先
@@ -2834,7 +2860,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         // - y：左侧圆点中心（本实现为泳道上的小圆点）
         // - 多 refs：只画主 thread（你选的是 B）
         let indentPerLevel = indentWorldPerLevel()
-        if zoomScale < 0.999, indentPerLevel > 0.0001 {
+        if featureZoomScale < 0.999, indentPerLevel > 0.0001 {
             context.saveGState()
             
             let horizontalGapPx: CGFloat = 4
@@ -3226,7 +3252,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             context.restoreGState()
         }
         
-        let decorV = eventListDecorVisibility(zoomScale: zoomScale)
+        let decorV = eventListDecorVisibility(zoomScale: featureZoomScale)
 
         // 虚拟化渲染统计（抽离为 CanvasUI world 组件）
         let stat = EventListCanvasWorldList.drawVisibleItems(
@@ -3485,6 +3511,10 @@ struct EventListViewMacOS: NSViewRepresentable {
 class EventListDrawViewMac: NSView {
     // MARK: - Zoom / World coordinates (macOS)
     fileprivate private(set) var zoomScale: CGFloat = 1.0
+    /// 缩放语义锁定：锁定时 magnify 仍会改变 zoomScale（画面缩放），但“语义缩放”冻结为 100%
+    fileprivate private(set) var isZoomLocked: Bool = false
+    /// 语义缩放口径：锁定时永远视为 100%（用于圆圈 fade、卡片 tint、泳道/缩进等）
+    private var featureZoomScale: CGFloat { isZoomLocked ? 1.0 : zoomScale }
     private let minZoomScale: CGFloat = 0.10
     private let maxZoomScale: CGFloat = 2.00
     fileprivate private(set) var isMagnifying: Bool = false
@@ -3530,6 +3560,7 @@ class EventListDrawViewMac: NSView {
                 align: .center,
                 useRoundedCorners: false,
                 zoomScale: zoomScale,
+                isZoomLocked: isZoomLocked,
                 threads: threads,
                 selectedThreadUUID: selectedThreadUUID,
                 selectedRecordType: selectedRecordType,
@@ -3547,6 +3578,8 @@ class EventListDrawViewMac: NSView {
             setCameraFromExternal(.default, animated: false)
         case .refresh:
             if !isLoading { onRefreshRequested?() }
+        case .toggleZoomLock:
+            setZoomLocked(!isZoomLocked, source: "hud")
         case .toggleThreadDropdown, .toggleTypeDropdown, .closeDropdown, .threadPageUp, .threadPageDown:
             break
         case .selectThread(let uuid):
@@ -3556,6 +3589,24 @@ class EventListDrawViewMac: NSView {
             selectedRecordType = t
             onFilterChanged?(selectedThreadUUID, selectedRecordType)
         }
+        needsDisplay = true
+    }
+
+    private func setZoomLocked(_ locked: Bool, source: String) {
+        guard locked != isZoomLocked else { return }
+        isZoomLocked = locked
+
+        if !isZoomLocked {
+            // 解锁：若当前已缩小进入 laneMode，则对齐到 laneModeMinOffsetX（方向2语义）
+            let minX = laneModeMinOffsetX()
+            if minX < -0.0001 { contentOffsetX = minX }
+        }
+        clampOffsetsToBounds()
+        pinnedTopRecordUUIDs = computePinnedTopCandidates()
+        pinnedBottomRecordUUIDs = computePinnedBottomCandidates()
+
+        Debugger.log("🔒 zoomLock(macOS) | \(source) | locked=\(isZoomLocked) | scale=\(String(format: "%.4f", zoomScale)) offset=(\(String(format: "%.2f", contentOffsetX)), \(String(format: "%.2f", contentOffset)))")
+        onCameraChanged?(camera)
         needsDisplay = true
     }
 
@@ -4024,7 +4075,7 @@ class EventListDrawViewMac: NSView {
     }
 
     private func indentWorldPerLevel() -> CGFloat {
-        let s = max(zoomScale, 0.0001)
+        let s = max(featureZoomScale, 0.0001)
         if s >= 0.999 { return 0 }
         let denom = max(0.0001, 1 - minZoomScale)
         let t = max(0, min(1, (1 - s) / denom))
@@ -4056,7 +4107,7 @@ class EventListDrawViewMac: NSView {
     ///   1) 相机 X 方向允许的负 offset 范围（纯相机露出 lane panel）
     ///   2) 泳道线额外左移到 world 负 X（lanePanelShiftW）
     private func laneToCardGapWorld() -> CGFloat {
-        let s = max(zoomScale, 0.0001)
+        let s = max(featureZoomScale, 0.0001)
         if s >= 0.999 { return 0 }
         let gapPx: CGFloat = 10
         return gapPx / s
@@ -4331,7 +4382,7 @@ class EventListDrawViewMac: NSView {
     }
 
     private func circleCenter(for index: Int, in drawingBounds: CGRect) -> CGPoint? {
-        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
+        if eventListDecorVisibility(zoomScale: featureZoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         guard index >= 0 && index < records.count else { return nil }
         guard let u = uuidForIndex(index) else { return nil }
         let circleRadius: CGFloat = 12
@@ -4414,7 +4465,7 @@ class EventListDrawViewMac: NSView {
 
     /// 检测点击位置是否在某个绿色圆圈上
     private func checkCircleTap(at point: CGPoint) -> Int? {
-        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
+        if eventListDecorVisibility(zoomScale: featureZoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         if point.y < listViewportTopYScreen() { return nil }
         let drawingWidth = customWidth ?? bounds.width
         let listH = viewportScreenSize().height
@@ -4480,7 +4531,7 @@ class EventListDrawViewMac: NSView {
 
     /// 检测点击位置是否在某个红色圆圈上
     private func checkRedCircleTap(at point: CGPoint) -> Int? {
-        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
+        if eventListDecorVisibility(zoomScale: featureZoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         if point.y < listViewportTopYScreen() { return nil }
         let drawingWidth = customWidth ?? bounds.width
         let listH = viewportScreenSize().height
@@ -4551,7 +4602,7 @@ class EventListDrawViewMac: NSView {
 
     /// 检测点击位置是否在某个橙色圆圈上（编辑）
     private func checkEditCircleTap(at point: CGPoint) -> Int? {
-        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
+        if eventListDecorVisibility(zoomScale: featureZoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         if point.y < listViewportTopYScreen() { return nil }
         let drawingWidth = customWidth ?? bounds.width
         let listH = viewportScreenSize().height
@@ -4626,7 +4677,7 @@ class EventListDrawViewMac: NSView {
 
     /// 检测点击位置是否在某个蓝色圆圈上（用于图片预览）
     private func checkBlueCircleTap(at point: CGPoint) -> Int? {
-        if eventListDecorVisibility(zoomScale: zoomScale) <= eventListDecorVisibilityEpsilon { return nil }
+        if eventListDecorVisibility(zoomScale: featureZoomScale) <= eventListDecorVisibilityEpsilon { return nil }
         if point.y < listViewportTopYScreen() { return nil }
         let drawingWidth = customWidth ?? bounds.width
         let listH = viewportScreenSize().height
@@ -5342,7 +5393,7 @@ class EventListDrawViewMac: NSView {
         // 泳道诊断：当退出“缩小泳道模式”时重置缓存（保证下次进入能再次输出）
         do {
             let perLevelW = indentWorldPerLevel()
-            let laneMode = (zoomScale < 0.999 && perLevelW > 0.0001)
+            let laneMode = (featureZoomScale < 0.999 && perLevelW > 0.0001)
             if !laneMode, laneDiagWasActive {
                 laneDiagWasActive = false
                 laneDiagLastBucket = nil
@@ -5362,7 +5413,7 @@ class EventListDrawViewMac: NSView {
         
         // Thread 连线（macOS，缩小 < 100% 且开始缩进时显示）
         let indentPerLevel = indentWorldPerLevel()
-        if zoomScale < 0.999, indentPerLevel > 0.0001 {
+        if featureZoomScale < 0.999, indentPerLevel > 0.0001 {
             context.saveGState()
             
             let horizontalGapPx: CGFloat = 4
@@ -5740,7 +5791,7 @@ class EventListDrawViewMac: NSView {
             context.restoreGState()
         }
         
-        let decorV = eventListDecorVisibility(zoomScale: zoomScale)
+        let decorV = eventListDecorVisibility(zoomScale: featureZoomScale)
 
         // 虚拟化渲染统计（抽离为 CanvasUI world 组件）
         let stat = EventListCanvasWorldList.drawVisibleItems(

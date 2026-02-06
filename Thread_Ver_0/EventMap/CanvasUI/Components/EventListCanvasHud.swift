@@ -23,6 +23,8 @@ struct EventListCanvasHud: CanvasUIElement {
         var useRoundedCorners: Bool = false
 
         var zoomScale: CGFloat
+        /// 缩放语义锁定：锁定时 pinch 仍会改变 zoomScale（画面缩放），但宿主会将“语义缩放”冻结为 100%
+        var isZoomLocked: Bool
         var threads: [Thread]
         var selectedThreadUUID: String?
         var selectedRecordType: Record.RecordType?
@@ -38,6 +40,7 @@ struct EventListCanvasHud: CanvasUIElement {
         case none
         case refresh
         case reset
+        case zoomLockToggle
         case threadToggle
         case typeToggle
         case closeDropdownOutside
@@ -52,6 +55,7 @@ struct EventListCanvasHud: CanvasUIElement {
         case none
         case refresh
         case reset
+        case toggleZoomLock
         case toggleThreadDropdown
         case toggleTypeDropdown
         case closeDropdown
@@ -87,6 +91,7 @@ struct EventListCanvasHud: CanvasUIElement {
         var typeRectLocal: CGRect = .zero
         var refreshRectLocal: CGRect = .zero
         var resetRectLocal: CGRect = .zero
+        var zoomLockRectLocal: CGRect = .zero
         var percentRectLocal: CGRect = .zero
 
         // controls (screen coords, used for hitTest + dropdown anchor)
@@ -94,6 +99,7 @@ struct EventListCanvasHud: CanvasUIElement {
         var typeRect: CGRect = .zero
         var refreshRect: CGRect = .zero
         var resetRect: CGRect = .zero
+        var zoomLockRect: CGRect = .zero
         var percentRect: CGRect = .zero
 
         // dropdown overlay (screen coords)
@@ -187,6 +193,7 @@ struct EventListCanvasHud: CanvasUIElement {
             if layout.barRectScreen.contains(p) {
                 if layout.refreshRect.contains(p) { return model.isLoading ? .none : .refresh }
                 if layout.resetRect.contains(p) { return .reset }
+                if layout.zoomLockRect.contains(p) { return .zoomLockToggle }
                 if layout.threadRect.contains(p) { return .threadToggle }
                 if layout.typeRect.contains(p) { return .typeToggle }
                 return .barBlank
@@ -198,6 +205,7 @@ struct EventListCanvasHud: CanvasUIElement {
             switch hit {
             case .refresh: return model.isLoading ? .none : .refresh
             case .reset: return .reset
+            case .zoomLockToggle: return .toggleZoomLock
             case .threadToggle: return .toggleThreadDropdown
             case .typeToggle: return .toggleTypeDropdown
             case .closeDropdownOutside: return .closeDropdown
@@ -292,6 +300,8 @@ struct EventListCanvasHud: CanvasUIElement {
                         st.dropdown = (st.dropdown == .thread) ? .none : .thread
                     case .toggleTypeDropdown:
                         st.dropdown = (st.dropdown == .type) ? .none : .type
+                    case .toggleZoomLock:
+                        break
                     case .closeDropdown:
                         st.dropdown = .none
                     case .threadPageUp:
@@ -399,6 +409,12 @@ struct EventListCanvasHud: CanvasUIElement {
         let resetRect = CGRect(x: contentBaseW - resetW, y: controlY, width: resetW, height: controlH)
         let refreshRect = CGRect(x: resetRect.minX - 8 - refreshW, y: controlY, width: refreshW, height: controlH)
 
+        let zoomLockTitle = (model.isZoomLocked ? "🔒" : "🔓") as NSString
+        let zoomLockSize = zoomLockTitle.size(withAttributes: btnAttrs)
+        let zoomLockPaddingX: CGFloat = 10
+        let zoomLockW = zoomLockSize.width + zoomLockPaddingX * 2
+        let zoomLockRect = CGRect(x: refreshRect.minX - 8 - zoomLockW, y: controlY, width: zoomLockW, height: controlH)
+
         let percentText = "\(Int((max(model.zoomScale, 0.0001) * 100).rounded()))%" as NSString
         let percentAttrs: [NSAttributedString.Key: Any] = [
             .font: percentFont,
@@ -406,7 +422,7 @@ struct EventListCanvasHud: CanvasUIElement {
         ]
         let percentSize = percentText.size(withAttributes: percentAttrs)
         let percentRect = CGRect(
-            x: refreshRect.minX - 8 - percentSize.width,
+            x: zoomLockRect.minX - 8 - percentSize.width,
             y: contentBaseH / 2 - percentSize.height / 2,
             width: percentSize.width,
             height: percentSize.height
@@ -436,6 +452,7 @@ struct EventListCanvasHud: CanvasUIElement {
         // local rects (draw)
         l.resetRectLocal = resetRect
         l.refreshRectLocal = refreshRect
+        l.zoomLockRectLocal = zoomLockRect
         l.percentRectLocal = percentRect
         l.threadRectLocal = threadRect
         l.typeRectLocal = typeRect
@@ -443,6 +460,7 @@ struct EventListCanvasHud: CanvasUIElement {
         // screen rects (hit/overlay)
         l.resetRect = map(resetRect)
         l.refreshRect = map(refreshRect)
+        l.zoomLockRect = map(zoomLockRect)
         l.percentRect = map(percentRect)
         l.threadRect = map(threadRect)
         l.typeRect = map(typeRect)
@@ -540,6 +558,7 @@ struct EventListCanvasHud: CanvasUIElement {
 
         drawButton(layout.refreshRectLocal, pressed: state.pressedHit == .refresh, title: model.isLoading ? "加载中…" : "刷新", enabled: !model.isLoading)
         drawButton(layout.resetRectLocal, pressed: state.pressedHit == .reset, title: "复位")
+        drawButton(layout.zoomLockRectLocal, pressed: state.pressedHit == .zoomLockToggle, title: model.isZoomLocked ? "🔒" : "🔓")
         drawButton(layout.threadRectLocal, pressed: state.pressedHit == .threadToggle || state.dropdown == .thread, title: threadTitle())
         drawButton(layout.typeRectLocal, pressed: state.pressedHit == .typeToggle || state.dropdown == .type, title: typeTitle())
 
