@@ -499,10 +499,12 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     // MARK: - Zoom / World coordinates (iOS)
     /// 当前缩放比例（1.0=100%）
     fileprivate private(set) var zoomScale: CGFloat = 1.0
-    /// 缩放语义锁定：锁定时 pinch 仍会改变 zoomScale（画面缩放），但“语义缩放”冻结为 100%
+    /// 缩放语义锁定：锁定时 pinch 仍会改变 zoomScale（画面缩放），但“语义缩放”冻结在锁定瞬间
     fileprivate private(set) var isZoomLocked: Bool = false
-    /// 语义缩放口径：锁定时永远视为 100%（用于圆圈 fade、卡片 tint、泳道/缩进等）
-    private var featureZoomScale: CGFloat { isZoomLocked ? 1.0 : zoomScale }
+    /// 锁定时冻结的“语义缩放比例”（FeatureScale）
+    private var lockedFeatureZoomScale: CGFloat = 1.0
+    /// 语义缩放口径（FeatureScale）：锁定时使用冻结值；未锁定时与 zoomScale 同步
+    private var featureZoomScale: CGFloat { isZoomLocked ? lockedFeatureZoomScale : zoomScale }
     private let minZoomScale: CGFloat = 0.10
     private let maxZoomScale: CGFloat = 2.00
     fileprivate private(set) var isPinching: Bool = false
@@ -710,12 +712,17 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
 
     private func setZoomScaleKeepingAnchor(_ newScale: CGFloat, anchorScreen: CGPoint, anchorWorld: CGPoint) {
         zoomScale = max(0.0001, newScale)
-        // 方向2：laneMode 下缩放强制 X 左对齐（牺牲 pinch 的 X 锚点稳定性）
-        let minX = laneModeMinOffsetX()
-        if minX < -0.0001 {
-            contentOffsetX = minX
-        } else {
+        if isZoomLocked {
+            // 锁定：像缩放图片一样，仅按 pinch 锚点缩放（不走 laneMode 的“方向2强制左对齐”语义）
             contentOffsetX = anchorWorld.x - anchorScreen.x / zoomScale
+        } else {
+            // 方向2：laneMode 下缩放强制 X 左对齐（牺牲 pinch 的 X 锚点稳定性）
+            let minX = laneModeMinOffsetX()
+            if minX < -0.0001 {
+                contentOffsetX = minX
+            } else {
+                contentOffsetX = anchorWorld.x - anchorScreen.x / zoomScale
+            }
         }
         contentOffset = anchorWorld.y - anchorScreen.y / zoomScale
         clampOffsetsToBounds()
@@ -814,7 +821,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// - 注意：这是“方向2”的语义，会牺牲 pinch 的 X 锚点稳定性（缩放时横向可能跳动）
     private func laneModeMinOffsetX() -> CGFloat {
         let perLevelW = indentWorldPerLevel()
-        let laneMode = (zoomScale < 0.999 && perLevelW > 0.0001)
+        // laneMode 属于“语义缩放”效果：锁定时也应以 featureZoomScale 判定
+        let laneMode = (featureZoomScale < 0.999 && perLevelW > 0.0001)
         guard laneMode else { return 0 }
 
         let s = max(zoomScale, 0.0001)
@@ -1153,6 +1161,10 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
 
     private func setZoomLocked(_ locked: Bool, source: String) {
         guard locked != isZoomLocked else { return }
+        if locked {
+            // 锁定开启：冻结当前语义缩放状态（避免变成“100%列表缩小”）
+            lockedFeatureZoomScale = max(minZoomScale, min(maxZoomScale, zoomScale))
+        }
         isZoomLocked = locked
 
         // 锁定切换时：语义缩放口径改变（laneMode/minX 等），需要重新 clamp 并回写外部 camera
@@ -1165,7 +1177,9 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         pinnedTopRecordUUIDs = computePinnedTopCandidates()
         pinnedBottomRecordUUIDs = computePinnedBottomCandidates()
 
-        Debugger.log("🔒 zoomLock(iOS) | \(source) | locked=\(isZoomLocked) | scale=\(String(format: "%.4f", zoomScale)) offset=(\(String(format: "%.2f", contentOffsetX)), \(String(format: "%.2f", contentOffset)))")
+        Debugger.log(
+            "🔒 zoomLock(iOS) | \(source) | locked=\(isZoomLocked) | render=\(String(format: "%.4f", zoomScale)) feature=\(String(format: "%.4f", featureZoomScale)) offset=(\(String(format: "%.2f", contentOffsetX)), \(String(format: "%.2f", contentOffset)))"
+        )
         onCameraChanged?(camera)
         setNeedsDisplay()
     }
@@ -2835,7 +2849,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
         // 泳道诊断：当退出“缩小泳道模式”时重置缓存（保证下次进入能再次输出）
         do {
             let perLevelW = indentWorldPerLevel()
-            let laneMode = (zoomScale < 0.999 && perLevelW > 0.0001)
+            let laneMode = (featureZoomScale < 0.999 && perLevelW > 0.0001)
             if !laneMode, laneDiagWasActive {
                 laneDiagWasActive = false
                 laneDiagLastBucket = nil
@@ -3511,10 +3525,12 @@ struct EventListViewMacOS: NSViewRepresentable {
 class EventListDrawViewMac: NSView {
     // MARK: - Zoom / World coordinates (macOS)
     fileprivate private(set) var zoomScale: CGFloat = 1.0
-    /// 缩放语义锁定：锁定时 magnify 仍会改变 zoomScale（画面缩放），但“语义缩放”冻结为 100%
+    /// 缩放语义锁定：锁定时 magnify 仍会改变 zoomScale（画面缩放），但“语义缩放”冻结在锁定瞬间
     fileprivate private(set) var isZoomLocked: Bool = false
-    /// 语义缩放口径：锁定时永远视为 100%（用于圆圈 fade、卡片 tint、泳道/缩进等）
-    private var featureZoomScale: CGFloat { isZoomLocked ? 1.0 : zoomScale }
+    /// 锁定时冻结的“语义缩放比例”（FeatureScale）
+    private var lockedFeatureZoomScale: CGFloat = 1.0
+    /// 语义缩放口径（FeatureScale）：锁定时使用冻结值；未锁定时与 zoomScale 同步
+    private var featureZoomScale: CGFloat { isZoomLocked ? lockedFeatureZoomScale : zoomScale }
     private let minZoomScale: CGFloat = 0.10
     private let maxZoomScale: CGFloat = 2.00
     fileprivate private(set) var isMagnifying: Bool = false
@@ -3594,6 +3610,9 @@ class EventListDrawViewMac: NSView {
 
     private func setZoomLocked(_ locked: Bool, source: String) {
         guard locked != isZoomLocked else { return }
+        if locked {
+            lockedFeatureZoomScale = max(minZoomScale, min(maxZoomScale, zoomScale))
+        }
         isZoomLocked = locked
 
         if !isZoomLocked {
@@ -3605,7 +3624,9 @@ class EventListDrawViewMac: NSView {
         pinnedTopRecordUUIDs = computePinnedTopCandidates()
         pinnedBottomRecordUUIDs = computePinnedBottomCandidates()
 
-        Debugger.log("🔒 zoomLock(macOS) | \(source) | locked=\(isZoomLocked) | scale=\(String(format: "%.4f", zoomScale)) offset=(\(String(format: "%.2f", contentOffsetX)), \(String(format: "%.2f", contentOffset)))")
+        Debugger.log(
+            "🔒 zoomLock(macOS) | \(source) | locked=\(isZoomLocked) | render=\(String(format: "%.4f", zoomScale)) feature=\(String(format: "%.4f", featureZoomScale)) offset=(\(String(format: "%.2f", contentOffsetX)), \(String(format: "%.2f", contentOffset)))"
+        )
         onCameraChanged?(camera)
         needsDisplay = true
     }
@@ -3724,7 +3745,7 @@ class EventListDrawViewMac: NSView {
     /// - 目标：保证 lane0 节点圆点不被 viewport 左侧裁切
     private func laneModeMinOffsetX() -> CGFloat {
         let perLevelW = indentWorldPerLevel()
-        let laneMode = (zoomScale < 0.999 && perLevelW > 0.0001)
+        let laneMode = (featureZoomScale < 0.999 && perLevelW > 0.0001)
         guard laneMode else { return 0 }
 
         let s = max(zoomScale, 0.0001)
@@ -3779,12 +3800,17 @@ class EventListDrawViewMac: NSView {
 
     private func setZoomScaleKeepingAnchor(_ newScale: CGFloat, anchorScreen: CGPoint, anchorWorld: CGPoint) {
         zoomScale = max(0.0001, newScale)
-        // 方向2：laneMode 下缩放强制 X 左对齐（牺牲 magnify/pinch 的 X 锚点稳定性）
-        let minX = laneModeMinOffsetX()
-        if minX < -0.0001 {
-            contentOffsetX = minX
-        } else {
+        if isZoomLocked {
+            // 锁定：像缩放图片一样，仅按 pinch 锚点缩放（不走 laneMode 的“方向2强制左对齐”语义）
             contentOffsetX = anchorWorld.x - anchorScreen.x / zoomScale
+        } else {
+            // 方向2：laneMode 下缩放强制 X 左对齐（牺牲 magnify/pinch 的 X 锚点稳定性）
+            let minX = laneModeMinOffsetX()
+            if minX < -0.0001 {
+                contentOffsetX = minX
+            } else {
+                contentOffsetX = anchorWorld.x - anchorScreen.x / zoomScale
+            }
         }
         contentOffset = anchorWorld.y - anchorScreen.y / zoomScale
         clampOffsetsToBounds()
