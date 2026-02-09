@@ -1,18 +1,3 @@
----
-name: EventList 虚拟化优化
-overview: 将当前按行绘制的 O(N) 线性扫描虚拟化，升级为基于 displayBaseMinY 的二分定位 O(logN+V) 可见区间渲染，显著降低滚到很深位置时的每帧 CPU 开销。
-todos:
-  - id: worldlist-binary-range
-    content: 在 `Thread_Ver_0/EventMap/CanvasUI/Components/EventListCanvasWorldList.swift` 为 `drawVisibleItems(...)` 增加二分定位可见区间 helper，并改为只遍历可见 range（O(logN+V)）。
-    status: pending
-  - id: stats-and-constants
-    content: 调整 `skippedCount` 计算为窗口外 item 数；如需要，预留 overscan 常量但默认关闭，确保输出不变。
-    status: pending
-  - id: optional-visibleIndices
-    content: （可选）优化 `Thread_Ver_0/EventMap/EventList.swift` 的 `calculateVisibleIndices()`（iOS/macOS）以复用同样的可见 range 逻辑，避免调试日志路径的 O(N) 扫描。
-    status: pending
----
-
 # EventList 虚拟化（virtualization）性能优化方案
 
 ## 目标

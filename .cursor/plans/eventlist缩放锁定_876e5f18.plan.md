@@ -1,21 +1,3 @@
----
-name: EventList缩放锁定
-overview: 在 HUD 增加锁定按钮（🔒/🔓）。锁定开启后仍允许 pinch/magnify 改变画面缩放，但将所有“语义缩放效果”（圆圈 shrink/fade、卡片 tint、泳道/缩进出现、laneMode 相机强制左对齐等）统一冻结为 100% 语义，从根因上解耦“渲染缩放”和“语义缩放”。
-todos:
-  - id: hud-lock-button
-    content: 在 `EventListCanvasHud` 中新增锁按钮（🔒/🔓），完善 layout/hit/action/draw，并将 Action 上抛到宿主。
-    status: pending
-  - id: eventlist-lock-state
-    content: 在 `EventListDrawView` 与 `EventListDrawViewMac` 增加 `isZoomLocked` 与 `featureZoomScale`，HUD action 触发切换。
-    status: pending
-  - id: feature-scale-plumbing
-    content: 将圆圈 decorVisibility、卡片 tint、泳道/缩进/laneMode 相关判断统一改用 `featureZoomScale`，确保锁定时完全回到 100% 语义。
-    status: pending
-  - id: lint-check
-    content: 对修改过的 Swift 文件跑一次 lints/诊断，修复因新增字段/enum case 导致的编译级问题（如 switch 未穷尽）。
-    status: pending
----
-
 ## 设计要点（方案一：双尺度 RenderScale / FeatureScale）
 
 - **RenderScale（渲染缩放）**：继续使用现有 `zoomScale`，由 pinch/magnify 改变，并用于 `CanvasWorldTransform(camera.scale: ...)`、`screenToWorld()`、`viewportWorldSize()`、滚动边界与命中测试。
