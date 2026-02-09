@@ -18,6 +18,9 @@ struct RecordList: View {
     @AppStorage("eventlist_camera_offset_y") private var storedCameraOffsetY: Double = 0.0
     @AppStorage("eventlist_zoom_scale") private var legacyZoomScale: Double = 1.0
     @AppStorage("eventlist_camera_migrated") private var cameraMigrated: Bool = false
+
+    /// Thread 高亮（持久化）：空字符串表示 nil（不启用高亮）
+    @AppStorage("eventlist_highlight_thread_uuid") private var storedHighlightThreadUUID: String = ""
     
     @State private var records: [Record] = []
     @State private var threads: [Thread] = []
@@ -70,6 +73,13 @@ struct RecordList: View {
                     )
                 }
             }
+        )
+    }
+
+    private var highlightThreadUUIDBinding: Binding<String?> {
+        Binding<String?>(
+            get: { storedHighlightThreadUUID.isEmpty ? nil : storedHighlightThreadUUID },
+            set: { storedHighlightThreadUUID = $0 ?? "" }
         )
     }
     
@@ -134,6 +144,7 @@ struct RecordList: View {
                             camera: eventListCameraBinding,
                             selectedThreadUUID: $selectedThreadUUID,
                             selectedRecordType: $selectedRecordType,
+                            highlightThreadUUID: highlightThreadUUIDBinding,
                             isLoading: isLoading,
                             onRefreshRequested: {
                                 loadRecords()
@@ -148,6 +159,7 @@ struct RecordList: View {
                             camera: eventListCameraBinding,
                             selectedThreadUUID: $selectedThreadUUID,
                             selectedRecordType: $selectedRecordType,
+                            highlightThreadUUID: highlightThreadUUIDBinding,
                             isLoading: isLoading,
                             onRefreshRequested: {
                                 loadRecords()
@@ -194,10 +206,16 @@ struct RecordList: View {
                        !loadedThreads.contains(where: { $0.uuid == selected }) {
                         self.selectedThreadUUID = nil
                     }
+                    // 若当前高亮的 thread 已不存在，则回退到 nil（不启用高亮）
+                    if !self.storedHighlightThreadUUID.isEmpty,
+                       !loadedThreads.contains(where: { $0.uuid == self.storedHighlightThreadUUID }) {
+                        self.storedHighlightThreadUUID = ""
+                    }
                 case .failure(let error):
                     Debugger.error("🧵 RecordList: 加载 Thread 失败: \(error.localizedDescription)")
                     self.threads = []
                     self.selectedThreadUUID = nil
+                    self.storedHighlightThreadUUID = ""
                 }
             }
         }

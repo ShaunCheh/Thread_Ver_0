@@ -49,9 +49,11 @@ enum EventListCanvasWorldList {
         center: CGPoint,
         radius: CGFloat,
         color: CGColor,
-        visibility: CGFloat
+        visibility: CGFloat,
+        extraAlpha: CGFloat
     ) {
-        withCenteredScaleAndAlpha(context: context, center: center, scale: visibility, alpha: visibility) {
+        let a = max(0, min(1, extraAlpha))
+        withCenteredScaleAndAlpha(context: context, center: center, scale: visibility, alpha: visibility * a) {
             context.setFillColor(color)
             context.fillEllipse(
                 in: CGRect(
@@ -75,35 +77,68 @@ enum EventListCanvasWorldList {
         pinnedDecorStyle: RecordDecorStyle,
         anchoredDecorStyle: RecordDecorStyle,
         decorVisibility: CGFloat,
+        highlightThreadUUID: String? = nil,
+        dimAlpha: CGFloat = 0.28,
         pinnedTopRect: (_ recordIndex: Int, _ stackOffset: Int) -> CGRect,
         pinnedBottomRect: (_ recordIndex: Int, _ stackOffset: Int) -> CGRect,
         anchoredRect: (_ recordIndex: Int) -> CGRect
     ) {
+        func isHighlighted(_ record: Record) -> Bool {
+            guard let h = highlightThreadUUID else { return true }
+            return (record.threadRefs ?? []).contains(h)
+        }
+
+        func drawOne(record: Record, rect: CGRect, decorStyle: RecordDecorStyle, alpha: CGFloat) {
+            let a = max(0, min(1, alpha))
+            if a < 0.999 {
+                context.saveGState()
+                context.setAlpha(a)
+            }
+            // 方案C：背景随缩放开始染色；进度与圆圈 fadeEnd 同步（t=1-decorVisibility）
+            let tintProgress = max(0, min(1, 1 - decorVisibility))
+            EventEntity.drawBackground(record: record, in: rect, context: context, tintProgress: tintProgress)
+            EventEntity.drawContent(record: record, in: rect, context: context, dateHeader: nil)
+            drawRecordDecor(context: context, itemRect: rect, record: record, style: decorStyle, decorVisibility: decorVisibility, extraAlpha: a)
+            if a < 0.999 {
+                context.restoreGState()
+            }
+        }
+
+        let activeHighlight = (highlightThreadUUID != nil)
+
         // 顶部堆叠：按 stackOffset 自上而下
         if !pinnedTopIndices.isEmpty {
-            for (stackIdx, idx) in pinnedTopIndices.enumerated() {
-                guard idx >= 0, idx < records.count else { continue }
-                let rect = pinnedTopRect(idx, stackIdx)
-                let record = records[idx]
-                // 方案C：背景随缩放开始染色；进度与圆圈 fadeEnd 同步（t=1-decorVisibility）
-                let tintProgress = max(0, min(1, 1 - decorVisibility))
-                EventEntity.drawBackground(record: record, in: rect, context: context, tintProgress: tintProgress)
-                EventEntity.drawContent(record: record, in: rect, context: context, dateHeader: nil)
-                drawRecordDecor(context: context, itemRect: rect, record: record, style: pinnedDecorStyle, decorVisibility: decorVisibility)
+            let passes: [Bool] = activeHighlight ? [true, false] : [false]
+            for drawDimmed in passes {
+                for (stackIdx, idx) in pinnedTopIndices.enumerated() {
+                    guard idx >= 0, idx < records.count else { continue }
+                    let rect = pinnedTopRect(idx, stackIdx)
+                    let record = records[idx]
+                    let hit = isHighlighted(record)
+                    if activeHighlight {
+                        if drawDimmed == hit { continue }
+                    }
+                    let a = (activeHighlight && !hit) ? dimAlpha : 1.0
+                    drawOne(record: record, rect: rect, decorStyle: pinnedDecorStyle, alpha: a)
+                }
             }
         }
 
         // 底部堆叠：按 stackOffset 自下而上（rect 由调用方决定）
         if !pinnedBottomIndices.isEmpty {
-            for (stackIdx, idx) in pinnedBottomIndices.enumerated() {
-                guard idx >= 0, idx < records.count else { continue }
-                let rect = pinnedBottomRect(idx, stackIdx)
-                let record = records[idx]
-                // 方案C：背景随缩放开始染色；进度与圆圈 fadeEnd 同步（t=1-decorVisibility）
-                let tintProgress = max(0, min(1, 1 - decorVisibility))
-                EventEntity.drawBackground(record: record, in: rect, context: context, tintProgress: tintProgress)
-                EventEntity.drawContent(record: record, in: rect, context: context, dateHeader: nil)
-                drawRecordDecor(context: context, itemRect: rect, record: record, style: pinnedDecorStyle, decorVisibility: decorVisibility)
+            let passes: [Bool] = activeHighlight ? [true, false] : [false]
+            for drawDimmed in passes {
+                for (stackIdx, idx) in pinnedBottomIndices.enumerated() {
+                    guard idx >= 0, idx < records.count else { continue }
+                    let rect = pinnedBottomRect(idx, stackIdx)
+                    let record = records[idx]
+                    let hit = isHighlighted(record)
+                    if activeHighlight {
+                        if drawDimmed == hit { continue }
+                    }
+                    let a = (activeHighlight && !hit) ? dimAlpha : 1.0
+                    drawOne(record: record, rect: rect, decorStyle: pinnedDecorStyle, alpha: a)
+                }
             }
         }
 
@@ -115,11 +150,9 @@ enum EventListCanvasWorldList {
            !pinnedBottomIndices.contains(aIndex) {
             let rect = anchoredRect(aIndex)
             let record = records[aIndex]
-            // 方案C：背景随缩放开始染色；进度与圆圈 fadeEnd 同步（t=1-decorVisibility）
-            let tintProgress = max(0, min(1, 1 - decorVisibility))
-            EventEntity.drawBackground(record: record, in: rect, context: context, tintProgress: tintProgress)
-            EventEntity.drawContent(record: record, in: rect, context: context, dateHeader: nil)
-            drawRecordDecor(context: context, itemRect: rect, record: record, style: anchoredDecorStyle, decorVisibility: decorVisibility)
+            let hit = isHighlighted(record)
+            let a = (activeHighlight && !hit) ? dimAlpha : 1.0
+            drawOne(record: record, rect: rect, decorStyle: anchoredDecorStyle, alpha: a)
         }
     }
 
@@ -323,6 +356,8 @@ enum EventListCanvasWorldList {
         dateHeaderHeight: CGFloat,
         recordDecorStyle: RecordDecorStyle,
         decorVisibility: CGFloat,
+        highlightThreadUUID: String? = nil,
+        dimAlpha: CGFloat = 0.28,
         records: [Record],
         indentWorldForRecordIndex: (Int) -> CGFloat,
         contentRectForRecordIndex: (Int, CGRect, CGFloat) -> CGRect?,
@@ -348,63 +383,100 @@ enum EventListCanvasWorldList {
         // 统计口径：窗口外 item 数（用于诊断；不影响绘制逻辑）
         skippedCount = max(0, n - visibleRange.count)
 
+        func isHighlighted(_ record: Record) -> Bool {
+            guard let h = highlightThreadUUID else { return true }
+            return (record.threadRefs ?? []).contains(h)
+        }
+
+        func drawDateHeader(text: String, itemMinY: CGFloat) {
+            let itemRect = CGRect(
+                x: drawingBoundsWorld.minX + 12,
+                y: itemMinY,
+                width: drawingBoundsWorld.width - 24,
+                height: dateHeaderHeight
+            )
+            #if os(iOS)
+            let paragraphStyle = NSMutableParagraphStyle()
+            paragraphStyle.alignment = .left
+            paragraphStyle.lineBreakMode = .byTruncatingTail
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 13, weight: .semibold),
+                .foregroundColor: UIColor.secondaryLabel,
+                .paragraphStyle: paragraphStyle
+            ]
+            (text as NSString).draw(in: itemRect.insetBy(dx: 12, dy: 4), withAttributes: attributes)
+            #elseif os(macOS)
+            let paragraphStyle = NSMutableParagraphStyle()
+            paragraphStyle.alignment = .left
+            paragraphStyle.lineBreakMode = .byTruncatingTail
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+                .foregroundColor: NSColor.secondaryLabelColor,
+                .paragraphStyle: paragraphStyle
+            ]
+            (text as NSString).draw(in: itemRect.insetBy(dx: 12, dy: 4), withAttributes: attributes)
+            #endif
+            visibleCount += 1
+        }
+
+        func drawRecord(recordIndex: Int, itemMinY: CGFloat, alpha: CGFloat) {
+            if anchoredEdgeIsPinned(recordIndex) || pinnedTopContains(recordIndex) || pinnedBottomContains(recordIndex) {
+                return
+            }
+            guard recordIndex >= 0, recordIndex < records.count else { return }
+
+            let a = max(0, min(1, alpha))
+            if a < 0.999 {
+                context.saveGState()
+                context.setAlpha(a)
+            }
+
+            let indentX = indentWorldForRecordIndex(recordIndex)
+            let itemRect = CGRect(
+                x: drawingBoundsWorld.minX + 12 + indentX,
+                y: itemMinY,
+                width: drawingBoundsWorld.width - 24,
+                height: EventEntity.itemHeight
+            )
+            let record = records[recordIndex]
+            // 方案C：背景层/内容层拆分。背景随缩放开始染色，与圆圈 fadeEnd 使用同一 decorVisibility 映射。
+            let tintProgress = max(0, min(1, 1 - decorVisibility))
+            EventEntity.drawBackground(record: record, in: itemRect, context: context, tintProgress: tintProgress)
+            EventEntity.drawContent(record: record, in: itemRect, context: context, dateHeader: nil)
+            drawRecordDecor(context: context, itemRect: itemRect, record: record, style: recordDecorStyle, decorVisibility: decorVisibility, extraAlpha: a)
+
+            if a < 0.999 {
+                context.restoreGState()
+            }
+            visibleCount += 1
+        }
+
+        let activeHighlight = (highlightThreadUUID != nil)
+
+        // Date headers always draw once (not dimmed)
         for displayIndex in visibleRange {
-            let item = displayItems[displayIndex]
             let itemMinY = drawingBoundsWorld.minY + displayBaseMinY[displayIndex]
+            if case .dateHeader(let text) = displayItems[displayIndex] {
+                drawDateHeader(text: text, itemMinY: itemMinY)
+            }
+        }
 
-            switch item {
-            case .dateHeader(let text):
-                let itemRect = CGRect(
-                    x: drawingBoundsWorld.minX + 12,
-                    y: itemMinY,
-                    width: drawingBoundsWorld.width - 24,
-                    height: dateHeaderHeight
-                )
-                #if os(iOS)
-                let paragraphStyle = NSMutableParagraphStyle()
-                paragraphStyle.alignment = .left
-                paragraphStyle.lineBreakMode = .byTruncatingTail
-                let attributes: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.systemFont(ofSize: 13, weight: .semibold),
-                    .foregroundColor: UIColor.secondaryLabel,
-                    .paragraphStyle: paragraphStyle
-                ]
-                (text as NSString).draw(in: itemRect.insetBy(dx: 12, dy: 4), withAttributes: attributes)
-                #elseif os(macOS)
-                let paragraphStyle = NSMutableParagraphStyle()
-                paragraphStyle.alignment = .left
-                paragraphStyle.lineBreakMode = .byTruncatingTail
-                let attributes: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-                    .foregroundColor: NSColor.secondaryLabelColor,
-                    .paragraphStyle: paragraphStyle
-                ]
-                (text as NSString).draw(in: itemRect.insetBy(dx: 12, dy: 4), withAttributes: attributes)
-                #endif
-                visibleCount += 1
+        // Records: 方案C 两遍绘制（先 dim，再 normal），确保命中行位于置灰层之上
+        let passes: [Bool] = activeHighlight ? [true, false] : [false]
+        for drawDimmed in passes {
+            for displayIndex in visibleRange {
+                let itemMinY = drawingBoundsWorld.minY + displayBaseMinY[displayIndex]
+                guard case .record(let recordIndex) = displayItems[displayIndex] else { continue }
+                guard recordIndex >= 0, recordIndex < records.count else { continue }
 
-            case .record(let recordIndex):
-                if anchoredEdgeIsPinned(recordIndex) || pinnedTopContains(recordIndex) || pinnedBottomContains(recordIndex) {
-                    continue
+                let record = records[recordIndex]
+                let hit = isHighlighted(record)
+                if activeHighlight {
+                    if drawDimmed == hit { continue }
                 }
 
-                guard recordIndex >= 0, recordIndex < records.count else { continue }
-                let indentX = indentWorldForRecordIndex(recordIndex)
-                let itemRect = CGRect(
-                    x: drawingBoundsWorld.minX + 12 + indentX,
-                    y: itemMinY,
-                    width: drawingBoundsWorld.width - 24,
-                    height: EventEntity.itemHeight
-                )
-                let record = records[recordIndex]
-                // 方案C：背景层/内容层拆分。背景随缩放开始染色，与圆圈 fadeEnd 使用同一 decorVisibility 映射。
-                let tintProgress = max(0, min(1, 1 - decorVisibility))
-                EventEntity.drawBackground(record: record, in: itemRect, context: context, tintProgress: tintProgress)
-                EventEntity.drawContent(record: record, in: itemRect, context: context, dateHeader: nil)
-
-                drawRecordDecor(context: context, itemRect: itemRect, record: record, style: recordDecorStyle, decorVisibility: decorVisibility)
-
-                visibleCount += 1
+                let a = (activeHighlight && !hit) ? dimAlpha : 1.0
+                drawRecord(recordIndex: recordIndex, itemMinY: itemMinY, alpha: a)
             }
         }
 
@@ -416,9 +488,11 @@ enum EventListCanvasWorldList {
         itemRect: CGRect,
         record: Record,
         style: RecordDecorStyle,
-        decorVisibility: CGFloat
+        decorVisibility: CGFloat,
+        extraAlpha: CGFloat
     ) {
         guard decorVisibility > decorVisibilityEpsilon else { return }
+        let a = max(0, min(1, extraAlpha))
         switch style {
         case .iOSFull:
             let circleRadius: CGFloat = 12
@@ -432,7 +506,7 @@ enum EventListCanvasWorldList {
             let green = NSColor.green.cgColor
             #endif
             let greenCenter = CGPoint(x: greenCenterX, y: circleCenterY)
-            fillScaledCircle(context: context, center: greenCenter, radius: circleRadius, color: green, visibility: decorVisibility)
+            fillScaledCircle(context: context, center: greenCenter, radius: circleRadius, color: green, visibility: decorVisibility, extraAlpha: a)
 
             #if os(iOS)
             let red = UIColor.red.cgColor
@@ -441,7 +515,7 @@ enum EventListCanvasWorldList {
             #endif
             let redCenterX = greenCenterX - (2 * circleRadius + spacing)
             let redCenter = CGPoint(x: redCenterX, y: circleCenterY)
-            fillScaledCircle(context: context, center: redCenter, radius: circleRadius, color: red, visibility: decorVisibility)
+            fillScaledCircle(context: context, center: redCenter, radius: circleRadius, color: red, visibility: decorVisibility, extraAlpha: a)
 
             #if os(iOS)
             let orange = UIColor.orange.cgColor
@@ -450,7 +524,7 @@ enum EventListCanvasWorldList {
             #endif
             let orangeCenterX = redCenterX - (2 * circleRadius + spacing)
             let orangeCenter = CGPoint(x: orangeCenterX, y: circleCenterY)
-            fillScaledCircle(context: context, center: orangeCenter, radius: circleRadius, color: orange, visibility: decorVisibility)
+            fillScaledCircle(context: context, center: orangeCenter, radius: circleRadius, color: orange, visibility: decorVisibility, extraAlpha: a)
 
             // 蓝圈语义：图片附件数量（视频附件暂不计入）
             let attachments = record.imageAttachmentIDs
@@ -462,7 +536,7 @@ enum EventListCanvasWorldList {
                 let blue = NSColor.systemBlue.cgColor
                 #endif
                 let blueCenter = CGPoint(x: blueCenterX, y: circleCenterY)
-                withCenteredScaleAndAlpha(context: context, center: blueCenter, scale: decorVisibility, alpha: decorVisibility) {
+                withCenteredScaleAndAlpha(context: context, center: blueCenter, scale: decorVisibility, alpha: decorVisibility * a) {
                     context.setFillColor(blue)
                     context.fillEllipse(
                         in: CGRect(
@@ -499,7 +573,7 @@ enum EventListCanvasWorldList {
             let green = NSColor.green.cgColor
             #endif
             let greenCenter = CGPoint(x: greenCenterX, y: circleCenterY)
-            fillScaledCircle(context: context, center: greenCenter, radius: circleRadius, color: green, visibility: decorVisibility)
+            fillScaledCircle(context: context, center: greenCenter, radius: circleRadius, color: green, visibility: decorVisibility, extraAlpha: a)
 
             #if os(iOS)
             let red = UIColor.red.cgColor
@@ -508,7 +582,7 @@ enum EventListCanvasWorldList {
             #endif
             let redCenterX = greenCenterX - (2 * circleRadius + spacing)
             let redCenter = CGPoint(x: redCenterX, y: circleCenterY)
-            fillScaledCircle(context: context, center: redCenter, radius: circleRadius, color: red, visibility: decorVisibility)
+            fillScaledCircle(context: context, center: redCenter, radius: circleRadius, color: red, visibility: decorVisibility, extraAlpha: a)
 
             // 蓝圈语义：图片附件数量（视频附件暂不计入）
             let attachments = record.imageAttachmentIDs
@@ -520,7 +594,7 @@ enum EventListCanvasWorldList {
                 let blue = NSColor.systemBlue.cgColor
                 #endif
                 let blueCenter = CGPoint(x: blueCenterX, y: circleCenterY)
-                withCenteredScaleAndAlpha(context: context, center: blueCenter, scale: decorVisibility, alpha: decorVisibility) {
+                withCenteredScaleAndAlpha(context: context, center: blueCenter, scale: decorVisibility, alpha: decorVisibility * a) {
                     context.setFillColor(blue)
                     context.fillEllipse(
                         in: CGRect(
@@ -556,7 +630,7 @@ enum EventListCanvasWorldList {
             let green = NSColor.green.cgColor
             #endif
             let greenCenter = CGPoint(x: circleCenterX, y: circleCenterY)
-            fillScaledCircle(context: context, center: greenCenter, radius: circleRadius, color: green, visibility: decorVisibility)
+            fillScaledCircle(context: context, center: greenCenter, radius: circleRadius, color: green, visibility: decorVisibility, extraAlpha: a)
 
             // 蓝点语义：图片附件存在（视频附件暂不计入）
             let attachments = record.imageAttachmentIDs
@@ -569,7 +643,7 @@ enum EventListCanvasWorldList {
                 let blue = NSColor.systemBlue.cgColor
                 #endif
                 let blueCenter = CGPoint(x: blueCenterX, y: circleCenterY)
-                fillScaledCircle(context: context, center: blueCenter, radius: circleRadius, color: blue, visibility: decorVisibility)
+                fillScaledCircle(context: context, center: blueCenter, radius: circleRadius, color: blue, visibility: decorVisibility, extraAlpha: a)
             }
         }
     }

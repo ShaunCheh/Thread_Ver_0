@@ -74,6 +74,9 @@ struct EventList: View {
     /// 顶部筛选（Thread/Type），由外部（RecordList）持有单一真源
     @Binding var selectedThreadUUID: String?
     @Binding var selectedRecordType: Record.RecordType?
+
+    /// Thread 高亮（不影响筛选，仅影响渲染置灰），由外部持有单一真源（@AppStorage 持久化）
+    @Binding var highlightThreadUUID: String?
     
     /// 刷新按钮状态与回调（由外部单一真源控制）
     let isLoading: Bool
@@ -102,6 +105,7 @@ struct EventList: View {
         camera: Binding<EventListCamera> = .constant(.default),
         selectedThreadUUID: Binding<String?> = .constant(nil),
         selectedRecordType: Binding<Record.RecordType?> = .constant(nil),
+        highlightThreadUUID: Binding<String?> = .constant(nil),
         isLoading: Bool = false,
         onRefreshRequested: (() -> Void)? = nil
     ) {
@@ -114,6 +118,7 @@ struct EventList: View {
         self._camera = camera
         self._selectedThreadUUID = selectedThreadUUID
         self._selectedRecordType = selectedRecordType
+        self._highlightThreadUUID = highlightThreadUUID
         self.isLoading = isLoading
         self.onRefreshRequested = onRefreshRequested
     }
@@ -130,6 +135,7 @@ struct EventList: View {
             camera: $camera,
             selectedThreadUUID: $selectedThreadUUID,
             selectedRecordType: $selectedRecordType,
+            highlightThreadUUID: $highlightThreadUUID,
             isLoading: isLoading,
             onRefreshRequested: onRefreshRequested,
             previewImageItem: $previewImageItem,
@@ -171,6 +177,7 @@ struct EventList: View {
             camera: $camera,
             selectedThreadUUID: $selectedThreadUUID,
             selectedRecordType: $selectedRecordType,
+            highlightThreadUUID: $highlightThreadUUID,
             isLoading: isLoading,
             onRefreshRequested: onRefreshRequested
         )
@@ -204,6 +211,7 @@ struct EventListViewiOS: UIViewRepresentable {
     @Binding var camera: EventListCamera
     @Binding var selectedThreadUUID: String?
     @Binding var selectedRecordType: Record.RecordType?
+    @Binding var highlightThreadUUID: String?
     let isLoading: Bool
     let onRefreshRequested: (() -> Void)?
     @Binding var previewImageItem: ImagePreviewItem?
@@ -217,19 +225,29 @@ struct EventListViewiOS: UIViewRepresentable {
         var selectedRecordType: Binding<Record.RecordType?>
         var isApplyingFilterFromSwiftUI: Bool = false
 
+        var highlightThreadUUID: Binding<String?>
+        var isApplyingHighlightFromSwiftUI: Bool = false
+
         init(
             camera: Binding<EventListCamera>,
             selectedThreadUUID: Binding<String?>,
-            selectedRecordType: Binding<Record.RecordType?>
+            selectedRecordType: Binding<Record.RecordType?>,
+            highlightThreadUUID: Binding<String?>
         ) {
             self.camera = camera
             self.selectedThreadUUID = selectedThreadUUID
             self.selectedRecordType = selectedRecordType
+            self.highlightThreadUUID = highlightThreadUUID
         }
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(camera: $camera, selectedThreadUUID: $selectedThreadUUID, selectedRecordType: $selectedRecordType)
+        Coordinator(
+            camera: $camera,
+            selectedThreadUUID: $selectedThreadUUID,
+            selectedRecordType: $selectedRecordType,
+            highlightThreadUUID: $highlightThreadUUID
+        )
     }
     
     func makeUIView(context: Context) -> EventListDrawView {
@@ -275,6 +293,14 @@ struct EventListViewiOS: UIViewRepresentable {
                 context.coordinator.selectedRecordType.wrappedValue = newType
             }
         }
+
+        view.highlightThreadUUID = highlightThreadUUID
+        view.onHighlightChanged = { newUUID in
+            guard !context.coordinator.isApplyingHighlightFromSwiftUI else { return }
+            DispatchQueue.main.async {
+                context.coordinator.highlightThreadUUID.wrappedValue = newUUID
+            }
+        }
         
         return view
     }
@@ -318,6 +344,13 @@ struct EventListViewiOS: UIViewRepresentable {
             uiView.selectedThreadUUID = selectedThreadUUID
             uiView.selectedRecordType = selectedRecordType
             context.coordinator.isApplyingFilterFromSwiftUI = false
+        }
+
+        // SwiftUI -> 原生视图：同步高亮条件（同样在 RecordList 持久化）
+        if !uiView.isHudDropdownOpen && uiView.highlightThreadUUID != highlightThreadUUID {
+            context.coordinator.isApplyingHighlightFromSwiftUI = true
+            uiView.highlightThreadUUID = highlightThreadUUID
+            context.coordinator.isApplyingHighlightFromSwiftUI = false
         }
         
         uiView.setNeedsDisplay()  // 触发重绘
@@ -1162,7 +1195,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     
     /// 顶部栏目在屏幕坐标中的“基准尺寸”（用于分区：栏目独占区域 + 列表视口从栏目底边开始）
     /// - 说明：栏目外框宽度实际会铺满可用宽度；这里的 width 主要用于内部内容布局基准
-    private let hudBarSize: CGSize = CGSize(width: 520, height: 40)
+    private let hudBarSize: CGSize = CGSize(width: 680, height: 40)
 
     private func canvasHudIsDropdownOpen() -> Bool {
         let st = canvasHudRuntime.getState(canvasHudID, EventListCanvasHud.State.self) { .init() }
@@ -1192,6 +1225,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 isZoomLocked: isZoomLocked,
                 threads: threads,
                 selectedThreadUUID: selectedThreadUUID,
+                highlightThreadUUID: highlightThreadUUID,
                 selectedRecordType: selectedRecordType,
                 isLoading: isLoading
             ),
@@ -1209,11 +1243,14 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             if !isLoading { onRefreshRequested?() }
         case .toggleZoomLock:
             setZoomLocked(!isZoomLocked, source: "hud")
-        case .toggleThreadDropdown, .toggleTypeDropdown, .closeDropdown, .threadPageUp, .threadPageDown:
+        case .toggleThreadDropdown, .toggleHighlightThreadDropdown, .toggleTypeDropdown, .closeDropdown, .threadPageUp, .threadPageDown:
             break
         case .selectThread(let uuid):
             selectedThreadUUID = uuid
             onFilterChanged?(selectedThreadUUID, selectedRecordType)
+        case .selectHighlightThread(let uuid):
+            highlightThreadUUID = uuid
+            onHighlightChanged?(highlightThreadUUID)
         case .selectType(let t):
             selectedRecordType = t
             onFilterChanged?(selectedThreadUUID, selectedRecordType)
@@ -1292,8 +1329,22 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             setNeedsDisplay()
         }
     }
+    
+    /// Thread 高亮单一真源（来自 RecordList/@AppStorage），不影响筛选，仅用于渲染置灰
+    var highlightThreadUUID: String? = nil {
+        didSet {
+            if oldValue != highlightThreadUUID {
+                Debugger.log(
+                    "🎛️ highlight(thread) | \(String(describing: oldValue)) → \(String(describing: highlightThreadUUID)) | records.count=\(records.count)"
+                )
+            }
+            setNeedsDisplay()
+        }
+    }
     /// 内部点击 HUD 改变筛选时回调到 SwiftUI
     var onFilterChanged: ((String?, Record.RecordType?) -> Void)? = nil
+    /// 内部点击 HUD 改变高亮时回调到 SwiftUI
+    var onHighlightChanged: ((String?) -> Void)? = nil
     
     /// 顶部栏“刷新”回调（由 SwiftUI 提供具体实现）
     var onRefreshRequested: (() -> Void)? = nil
@@ -3405,6 +3456,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             dateHeaderHeight: dateHeaderHeight,
             recordDecorStyle: .iOSFull,
             decorVisibility: decorV,
+            highlightThreadUUID: highlightThreadUUID,
+            dimAlpha: 0.28,
             records: records,
             indentWorldForRecordIndex: { indentWorld(for: $0) },
             contentRectForRecordIndex: { idx, b, off in contentRectForRecordIndex(idx, in: b, offset: off) },
@@ -3428,6 +3481,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
             pinnedDecorStyle: .iOSFull,
             anchoredDecorStyle: .iOSAnchored,
             decorVisibility: decorV,
+            highlightThreadUUID: highlightThreadUUID,
+            dimAlpha: 0.28,
             pinnedTopRect: { self.anchoredPinnedRect(in: drawingBounds, recordIndex: $0, stackOffset: $1) },
             pinnedBottomRect: { self.anchoredPinnedRectBottom(in: drawingBounds, recordIndex: $0, stackOffset: $1) },
             anchoredRect: { self.anchoredPinnedRect(in: drawingBounds, recordIndex: $0) }
@@ -3563,6 +3618,7 @@ struct EventListViewMacOS: NSViewRepresentable {
     @Binding var camera: EventListCamera
     @Binding var selectedThreadUUID: String?
     @Binding var selectedRecordType: Record.RecordType?
+    @Binding var highlightThreadUUID: String?
     let isLoading: Bool
     let onRefreshRequested: (() -> Void)?
     
@@ -3573,20 +3629,30 @@ struct EventListViewMacOS: NSViewRepresentable {
         var selectedThreadUUID: Binding<String?>
         var selectedRecordType: Binding<Record.RecordType?>
         var isApplyingFilterFromSwiftUI: Bool = false
+
+        var highlightThreadUUID: Binding<String?>
+        var isApplyingHighlightFromSwiftUI: Bool = false
         
         init(
             camera: Binding<EventListCamera>,
             selectedThreadUUID: Binding<String?>,
-            selectedRecordType: Binding<Record.RecordType?>
+            selectedRecordType: Binding<Record.RecordType?>,
+            highlightThreadUUID: Binding<String?>
         ) {
             self.camera = camera
             self.selectedThreadUUID = selectedThreadUUID
             self.selectedRecordType = selectedRecordType
+            self.highlightThreadUUID = highlightThreadUUID
         }
     }
     
     func makeCoordinator() -> Coordinator {
-        Coordinator(camera: $camera, selectedThreadUUID: $selectedThreadUUID, selectedRecordType: $selectedRecordType)
+        Coordinator(
+            camera: $camera,
+            selectedThreadUUID: $selectedThreadUUID,
+            selectedRecordType: $selectedRecordType,
+            highlightThreadUUID: $highlightThreadUUID
+        )
     }
     
     func makeNSView(context: Context) -> EventListDrawViewMac {
@@ -3595,6 +3661,7 @@ struct EventListViewMacOS: NSViewRepresentable {
         view.threads = threads
         view.selectedThreadUUID = selectedThreadUUID
         view.selectedRecordType = selectedRecordType
+        view.highlightThreadUUID = highlightThreadUUID
         view.customWidth = width
         view.customHeight = height
         view.showBorder = showBorder
@@ -3612,6 +3679,13 @@ struct EventListViewMacOS: NSViewRepresentable {
             DispatchQueue.main.async {
                 context.coordinator.selectedThreadUUID.wrappedValue = newThreadUUID
                 context.coordinator.selectedRecordType.wrappedValue = newType
+            }
+        }
+
+        view.onHighlightChanged = { newUUID in
+            guard !context.coordinator.isApplyingHighlightFromSwiftUI else { return }
+            DispatchQueue.main.async {
+                context.coordinator.highlightThreadUUID.wrappedValue = newUUID
             }
         }
         
@@ -3641,6 +3715,12 @@ struct EventListViewMacOS: NSViewRepresentable {
             nsView.selectedThreadUUID = selectedThreadUUID
             nsView.selectedRecordType = selectedRecordType
             context.coordinator.isApplyingFilterFromSwiftUI = false
+        }
+
+        if !nsView.isHudDropdownOpen && nsView.highlightThreadUUID != highlightThreadUUID {
+            context.coordinator.isApplyingHighlightFromSwiftUI = true
+            nsView.highlightThreadUUID = highlightThreadUUID
+            context.coordinator.isApplyingHighlightFromSwiftUI = false
         }
         nsView.needsDisplay = true  // 触发重绘
     }
@@ -3683,7 +3763,7 @@ class EventListDrawViewMac: NSView {
     fileprivate var isHudDropdownOpen: Bool { canvasHudIsDropdownOpen() }
     
     /// 顶部栏目在屏幕坐标中的“基准尺寸”（用于分区：栏目独占区域 + 列表视口从栏目底边开始）
-    private let hudBarSize: CGSize = CGSize(width: 520, height: 40)
+    private let hudBarSize: CGSize = CGSize(width: 680, height: 40)
     
     /// 分区：列表视口在屏幕坐标中的 top（等于顶部栏目外框底边）
     /// - macOS 本 view 为 flipped 坐标系，顶部从 y=0 开始向下增加，与 iOS 一致
@@ -3718,6 +3798,7 @@ class EventListDrawViewMac: NSView {
                 isZoomLocked: isZoomLocked,
                 threads: threads,
                 selectedThreadUUID: selectedThreadUUID,
+                highlightThreadUUID: highlightThreadUUID,
                 selectedRecordType: selectedRecordType,
                 isLoading: isLoading
             ),
@@ -3735,11 +3816,14 @@ class EventListDrawViewMac: NSView {
             if !isLoading { onRefreshRequested?() }
         case .toggleZoomLock:
             setZoomLocked(!isZoomLocked, source: "hud")
-        case .toggleThreadDropdown, .toggleTypeDropdown, .closeDropdown, .threadPageUp, .threadPageDown:
+        case .toggleThreadDropdown, .toggleHighlightThreadDropdown, .toggleTypeDropdown, .closeDropdown, .threadPageUp, .threadPageDown:
             break
         case .selectThread(let uuid):
             selectedThreadUUID = uuid
             onFilterChanged?(selectedThreadUUID, selectedRecordType)
+        case .selectHighlightThread(let uuid):
+            highlightThreadUUID = uuid
+            onHighlightChanged?(highlightThreadUUID)
         case .selectType(let t):
             selectedRecordType = t
             onFilterChanged?(selectedThreadUUID, selectedRecordType)
@@ -3793,7 +3877,10 @@ class EventListDrawViewMac: NSView {
     
     var selectedThreadUUID: String? = nil { didSet { needsDisplay = true } }
     var selectedRecordType: Record.RecordType? = nil { didSet { needsDisplay = true } }
+    /// Thread 高亮单一真源（来自 RecordList/@AppStorage），不影响筛选，仅用于渲染置灰
+    var highlightThreadUUID: String? = nil { didSet { needsDisplay = true } }
     var onFilterChanged: ((String?, Record.RecordType?) -> Void)? = nil
+    var onHighlightChanged: ((String?) -> Void)? = nil
     
     /// 顶部栏“刷新”回调（由 SwiftUI 提供具体实现）
     var onRefreshRequested: (() -> Void)? = nil
@@ -6035,6 +6122,8 @@ class EventListDrawViewMac: NSView {
             dateHeaderHeight: dateHeaderHeight,
             recordDecorStyle: .iOSFull,
             decorVisibility: decorV,
+            highlightThreadUUID: highlightThreadUUID,
+            dimAlpha: 0.28,
             records: records,
             indentWorldForRecordIndex: { indentWorld(for: $0) },
             contentRectForRecordIndex: { idx, b, off in contentRectForRecordIndex(idx, in: b, offset: off) },
@@ -6058,6 +6147,8 @@ class EventListDrawViewMac: NSView {
             pinnedDecorStyle: .iOSFull,
             anchoredDecorStyle: .iOSAnchored,
             decorVisibility: decorV,
+            highlightThreadUUID: highlightThreadUUID,
+            dimAlpha: 0.28,
             pinnedTopRect: { anchoredPinnedRect(in: drawingBounds, recordIndex: $0, stackOffset: $1) },
             pinnedBottomRect: { anchoredPinnedRectBottom(in: drawingBounds, recordIndex: $0, stackOffset: $1) },
             anchoredRect: { anchoredPinnedRect(in: drawingBounds, recordIndex: $0) }
