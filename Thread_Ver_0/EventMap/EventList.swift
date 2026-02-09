@@ -250,18 +250,21 @@ struct EventListViewiOS: UIViewRepresentable {
         )
     }
     
-    func makeUIView(context: Context) -> EventListDrawView {
-        let view = EventListDrawView()
+    func makeUIView(context: Context) -> EventListDetailSplitContainerView {
+        let container = EventListDetailSplitContainerView()
+        let view = container.listView
         view.records = records
         view.threads = threads
-        view.customWidth = width
-        view.customHeight = height
         view.showBorder = showBorder
         view.scrollMultiplier = scrollMultiplier
         view.isLoading = isLoading
         view.onRefreshRequested = onRefreshRequested
-        view.isMultipleTouchEnabled = true  // 必须允许多点触摸
         view.backgroundColor = .clear
+
+        // 点击行矩形：展开 DetailView（分割线动画上移至中线）
+        view.onRecordRectTap = { [weak container] _, _ in
+            container?.showDetail(animated: true)
+        }
         
         // 设置图片圆圈点击回调
         view.onImageCircleTap = { imageIds, clickedIndex in
@@ -302,28 +305,32 @@ struct EventListViewiOS: UIViewRepresentable {
             }
         }
         
-        return view
+        return container
     }
     
-    func updateUIView(_ uiView: EventListDrawView, context: Context) {
-        uiView.records = records
-        uiView.threads = threads
-        uiView.customWidth = width
-        uiView.customHeight = height
-        uiView.showBorder = showBorder
-        uiView.scrollMultiplier = scrollMultiplier
-        uiView.isLoading = isLoading
-        uiView.onRefreshRequested = onRefreshRequested
+    func updateUIView(_ uiView: EventListDetailSplitContainerView, context: Context) {
+        let listView = uiView.listView
+        listView.records = records
+        listView.threads = threads
+        listView.showBorder = showBorder
+        listView.scrollMultiplier = scrollMultiplier
+        listView.isLoading = isLoading
+        listView.onRefreshRequested = onRefreshRequested
+
+        // 点击行矩形：展开 DetailView（分割线动画上移至中线）
+        listView.onRecordRectTap = { [weak uiView] _, _ in
+            uiView?.showDetail(animated: true)
+        }
         
         // 更新图片圆圈点击回调
-        uiView.onImageCircleTap = { imageIds, clickedIndex in
+        listView.onImageCircleTap = { imageIds, clickedIndex in
             Debugger.log("🔵 EventList: onImageCircleTap fired with \(imageIds.count) images, index: \(clickedIndex)")
             DispatchQueue.main.async {
                 self.previewImageItem = ImagePreviewItem(id: imageIds[clickedIndex], imageIds: imageIds, index: clickedIndex)
                 Debugger.log("🔵 EventList: previewImageItem set with \(imageIds.count) images")
             }
         }
-        uiView.onEditCircleTap = { record in
+        listView.onEditCircleTap = { record in
             Debugger.log("🟠 EventList: onEditCircleTap fired for uuid=\(record.uuid)")
             DispatchQueue.main.async {
                 self.editingRecord = record
@@ -332,28 +339,28 @@ struct EventListViewiOS: UIViewRepresentable {
 
         // SwiftUI -> 原生视图：外部复位/持久化恢复时应用 Camera
         // 交互中不下发（避免与 pinch/平移 抢写导致“缩放突然停住/抖动”）
-        if !uiView.isPinching && !uiView.isPanning && uiView.camera != camera {
+        if !listView.isPinching && !listView.isPanning && listView.camera != camera {
             context.coordinator.isApplyingFromSwiftUI = true
-            uiView.setCameraFromExternal(camera, animated: false)
+            listView.setCameraFromExternal(camera, animated: false)
             context.coordinator.isApplyingFromSwiftUI = false
         }
         
         // SwiftUI -> 原生视图：同步筛选条件（下拉框单一真源在 RecordList）
-        if !uiView.isHudDropdownOpen && (uiView.selectedThreadUUID != selectedThreadUUID || uiView.selectedRecordType != selectedRecordType) {
+        if !listView.isHudDropdownOpen && (listView.selectedThreadUUID != selectedThreadUUID || listView.selectedRecordType != selectedRecordType) {
             context.coordinator.isApplyingFilterFromSwiftUI = true
-            uiView.selectedThreadUUID = selectedThreadUUID
-            uiView.selectedRecordType = selectedRecordType
+            listView.selectedThreadUUID = selectedThreadUUID
+            listView.selectedRecordType = selectedRecordType
             context.coordinator.isApplyingFilterFromSwiftUI = false
         }
 
         // SwiftUI -> 原生视图：同步高亮条件（同样在 RecordList 持久化）
-        if !uiView.isHudDropdownOpen && uiView.highlightThreadUUID != highlightThreadUUID {
+        if !listView.isHudDropdownOpen && listView.highlightThreadUUID != highlightThreadUUID {
             context.coordinator.isApplyingHighlightFromSwiftUI = true
-            uiView.highlightThreadUUID = highlightThreadUUID
+            listView.highlightThreadUUID = highlightThreadUUID
             context.coordinator.isApplyingHighlightFromSwiftUI = false
         }
         
-        uiView.setNeedsDisplay()  // 触发重绘
+        listView.setNeedsDisplay()  // 触发重绘
     }
 }
 
@@ -526,6 +533,64 @@ class ScrollResponder: TouchResponder {
         // 限制极端速度，防止异常 dt 带来的爆速
         let maxV: CGFloat = 8000
         return max(-maxV, min(maxV, v))
+    }
+}
+
+// MARK: - Row Tap / Scroll Responder (iOS)
+
+/// RowTapOrScrollResponder
+/// - Purpose: 在“行矩形区域”起手时同时支持：\n
+///   1) 小位移=点击行（用于展开 DetailView）\n
+///   2) 超阈值拖动=滚动（复用 ScrollResponder 的惯性与日志语义）\n
+/// - Note: 继承 ScrollResponder，使 touchesMoved 的“单一 ScrollResponder”门控逻辑保持不变。
+final class RowTapOrScrollResponder: ScrollResponder {
+    private let beginPoint: CGPoint
+    private let beginIndex: Int?
+    private var hasBecomeScroll: Bool = false
+
+    /// tap 与 scroll 的分界阈值（pt）
+    private let moveThreshold: CGFloat = 6
+
+    init(beginPoint: CGPoint, scrollView: EventListDrawView) {
+        self.beginPoint = beginPoint
+        self.beginIndex = scrollView.indexAt(point: beginPoint)
+        super.init(lastY: beginPoint.y, scrollView: scrollView)
+    }
+
+    override func handleMove(touch: UITouch, in view: UIView) {
+        let p = touch.location(in: view)
+
+        if !hasBecomeScroll {
+            let dx = p.x - beginPoint.x
+            let dy = p.y - beginPoint.y
+            // 以垂直为主的位移超过阈值 -> 视为滚动
+            if abs(dy) > moveThreshold, abs(dy) > abs(dx) {
+                hasBecomeScroll = true
+            } else {
+                // 未进入滚动：保持为“点击候选”，不更新 lastY，避免滚动初次位移被吞
+                return
+            }
+        }
+
+        super.handleMove(touch: touch, in: view)
+    }
+
+    override func handleEnd(touch: UITouch) {
+        guard let sv = scrollView else { return }
+
+        if hasBecomeScroll {
+            super.handleEnd(touch: touch)
+            return
+        }
+
+        let endPoint = touch.location(in: sv)
+        let dx = endPoint.x - beginPoint.x
+        let dy = endPoint.y - beginPoint.y
+        if abs(dx) > moveThreshold || abs(dy) > moveThreshold { return }
+
+        guard let idx = sv.indexAt(point: endPoint) ?? beginIndex else { return }
+        guard idx >= 0, idx < sv.records.count else { return }
+        sv.onRecordRectTap?(idx, sv.records[idx])
     }
 }
 
@@ -1705,6 +1770,8 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     // 图片圆圈点击回调：传递所有图片IDs和当前索引
     var onImageCircleTap: (([String], Int) -> Void)?
     var onEditCircleTap: ((Record) -> Void)?
+    /// 行矩形点击回调（非圆圈）：用于展开 DetailView
+    var onRecordRectTap: ((Int, Record) -> Void)?
     var onCameraChanged: ((EventListCamera) -> Void)?
 
     /// 外部设置相机（例如 SwiftUI 复位/持久化恢复）
@@ -2310,7 +2377,7 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
     /// 根据触点位置计算其当前所在的行索引（records 原始索引）
     /// - Parameter point: 触点在本视图坐标系中的位置
     /// - Returns: 命中的行索引；未命中则为 nil
-    private func indexAt(point: CGPoint) -> Int? {
+    fileprivate func indexAt(point: CGPoint) -> Int? {
         indexAt(worldPoint: screenToWorld(point))
     }
 
@@ -2603,15 +2670,12 @@ class EventListDrawView: UIView, UIGestureRecognizerDelegate {
                 Debugger.log("🎯    → 记录内容: \(record.detail.prefix(20))...")
                 Debugger.log("🎯    → 触摸位置: (\(String(format: "%.1f", touchLocation.x)), \(String(format: "%.1f", touchLocation.y)))")
             } else {
-                // 创建滚动响应者
-                let responder = ScrollResponder(
-                    lastY: touchLocation.y,
-                    scrollView: self
-                )
+                // 行矩形点击/滚动二合一：小位移=点击行；超阈值=滚动
+                let responder = RowTapOrScrollResponder(beginPoint: touchLocation, scrollView: self)
                 touchResponders[touch] = responder
                 
                 Debugger.log("📱 [触摸开始-滚动] Touch ID: \(touch.hashValue)")
-                Debugger.log("📱    → 分配响应者: ScrollResponder")
+                Debugger.log("📱    → 分配响应者: RowTapOrScrollResponder")
                 Debugger.log("📱    → 初始Y坐标: \(String(format: "%.1f", touchLocation.y))")
             }
         }
@@ -3655,19 +3719,24 @@ struct EventListViewMacOS: NSViewRepresentable {
         )
     }
     
-    func makeNSView(context: Context) -> EventListDrawViewMac {
-        let view = EventListDrawViewMac()
+    func makeNSView(context: Context) -> EventListDetailSplitContainerViewMac {
+        let container = EventListDetailSplitContainerViewMac()
+        let view = container.listView
         view.records = records
         view.threads = threads
         view.selectedThreadUUID = selectedThreadUUID
         view.selectedRecordType = selectedRecordType
         view.highlightThreadUUID = highlightThreadUUID
-        view.customWidth = width
-        view.customHeight = height
         view.showBorder = showBorder
         view.scrollMultiplier = scrollMultiplier
         view.isLoading = isLoading
         view.onRefreshRequested = onRefreshRequested
+
+        // 点击行矩形：展开 DetailView（分割线动画上移至中线）
+        view.onRecordRectTap = { [weak container] _, _ in
+            container?.showDetail(animated: true)
+        }
+
         view.onCameraChanged = { newCamera in
             guard !context.coordinator.isApplyingFromSwiftUI else { return }
             DispatchQueue.main.async {
@@ -3691,38 +3760,42 @@ struct EventListViewMacOS: NSViewRepresentable {
         
         // 不在这里设置第一响应者，而是在 viewDidMoveToWindow 中处理
         
-        return view
+        return container
     }
     
-    func updateNSView(_ nsView: EventListDrawViewMac, context: Context) {
-        nsView.records = records
-        nsView.threads = threads
-        nsView.customWidth = width
-        nsView.customHeight = height
-        nsView.showBorder = showBorder
-        nsView.scrollMultiplier = scrollMultiplier
-        nsView.isLoading = isLoading
-        nsView.onRefreshRequested = onRefreshRequested
+    func updateNSView(_ nsView: EventListDetailSplitContainerViewMac, context: Context) {
+        let listView = nsView.listView
+        listView.records = records
+        listView.threads = threads
+        listView.showBorder = showBorder
+        listView.scrollMultiplier = scrollMultiplier
+        listView.isLoading = isLoading
+        listView.onRefreshRequested = onRefreshRequested
+
+        // 点击行矩形：展开 DetailView（分割线动画上移至中线）
+        listView.onRecordRectTap = { [weak nsView] _, _ in
+            nsView?.showDetail(animated: true)
+        }
         
-        if !nsView.isMagnifying && !nsView.isPanning && nsView.camera != camera {
+        if !listView.isMagnifying && !listView.isPanning && listView.camera != camera {
             context.coordinator.isApplyingFromSwiftUI = true
-            nsView.setCameraFromExternal(camera, animated: false)
+            listView.setCameraFromExternal(camera, animated: false)
             context.coordinator.isApplyingFromSwiftUI = false
         }
         
-        if !nsView.isHudDropdownOpen && (nsView.selectedThreadUUID != selectedThreadUUID || nsView.selectedRecordType != selectedRecordType) {
+        if !listView.isHudDropdownOpen && (listView.selectedThreadUUID != selectedThreadUUID || listView.selectedRecordType != selectedRecordType) {
             context.coordinator.isApplyingFilterFromSwiftUI = true
-            nsView.selectedThreadUUID = selectedThreadUUID
-            nsView.selectedRecordType = selectedRecordType
+            listView.selectedThreadUUID = selectedThreadUUID
+            listView.selectedRecordType = selectedRecordType
             context.coordinator.isApplyingFilterFromSwiftUI = false
         }
 
-        if !nsView.isHudDropdownOpen && nsView.highlightThreadUUID != highlightThreadUUID {
+        if !listView.isHudDropdownOpen && listView.highlightThreadUUID != highlightThreadUUID {
             context.coordinator.isApplyingHighlightFromSwiftUI = true
-            nsView.highlightThreadUUID = highlightThreadUUID
+            listView.highlightThreadUUID = highlightThreadUUID
             context.coordinator.isApplyingHighlightFromSwiftUI = false
         }
-        nsView.needsDisplay = true  // 触发重绘
+        listView.needsDisplay = true  // 触发重绘
     }
 }
 
@@ -3881,6 +3954,16 @@ class EventListDrawViewMac: NSView {
     var highlightThreadUUID: String? = nil { didSet { needsDisplay = true } }
     var onFilterChanged: ((String?, Record.RecordType?) -> Void)? = nil
     var onHighlightChanged: ((String?) -> Void)? = nil
+    /// 行矩形点击回调（非圆圈）：用于展开 DetailView
+    var onRecordRectTap: ((Int, Record) -> Void)? = nil
+    
+    // MARK: - Row tap semantics (macOS)
+    /// 用 mouseUp 的小位移判定 click，避免拖拽滚动时误触发行点击
+    private var rowTapCandidateIndex: Int? = nil
+    private var rowTapCandidateUUID: String? = nil
+    private var rowTapBeginPoint: CGPoint = .zero
+    private var rowTapHasDragged: Bool = false
+    private let rowTapMoveThreshold: CGFloat = 6
     
     /// 顶部栏“刷新”回调（由 SwiftUI 提供具体实现）
     var onRefreshRequested: (() -> Void)? = nil
@@ -5393,6 +5476,11 @@ class EventListDrawViewMac: NSView {
     // 处理鼠标点击，确保视图成为第一响应者
     override func mouseDown(with event: NSEvent) {
         let clickLocation = convert(event.locationInWindow, from: nil)
+        
+        // 重置“行点击候选”
+        rowTapCandidateIndex = nil
+        rowTapCandidateUUID = nil
+        rowTapHasDragged = false
 
         // HUD（CanvasUI）命中优先（按下高亮；抬手触发；滑出取消；dropdown overlay 同规则）
         do {
@@ -5467,6 +5555,16 @@ class EventListDrawViewMac: NSView {
             // 不继续传递事件
             return
         }
+
+        // 行矩形点击候选：在 mouseUp 再判定 click（小位移），避免拖拽滚动时误触发
+        if let hitIndex = indexAt(worldPoint: screenToWorld(clickLocation)),
+           hitIndex >= 0, hitIndex < records.count
+        {
+            rowTapCandidateIndex = hitIndex
+            rowTapCandidateUUID = records[hitIndex].uuid
+            rowTapBeginPoint = clickLocation
+            rowTapHasDragged = false
+        }
         
         // 没有点击圆圈，重置状态
         isCircleTouching = false
@@ -5485,6 +5583,9 @@ class EventListDrawViewMac: NSView {
             let loc = convert(event.locationInWindow, from: nil)
             _ = dispatchCanvasHudPointer(phase: .ended, location: loc)
             needsDisplay = true
+            rowTapCandidateIndex = nil
+            rowTapCandidateUUID = nil
+            rowTapHasDragged = false
             super.mouseUp(with: event)
             return
         }
@@ -5540,6 +5641,27 @@ class EventListDrawViewMac: NSView {
             isCircleTouching = false
             Debugger.log("💻 [圆圈触摸结束] 状态已重置，列表滚动已启用")
         }
+
+        // 行点击：仅在未拖拽的情况下触发（mouseUp 判定）
+        if let idx = rowTapCandidateIndex,
+           !rowTapHasDragged,
+           idx >= 0, idx < records.count,
+           rowTapCandidateUUID == records[idx].uuid
+        {
+            let loc = convert(event.locationInWindow, from: nil)
+            let dx = loc.x - rowTapBeginPoint.x
+            let dy = loc.y - rowTapBeginPoint.y
+            if abs(dx) <= rowTapMoveThreshold && abs(dy) <= rowTapMoveThreshold {
+                if let window = window, window.firstResponder != self {
+                    window.makeFirstResponder(self)
+                }
+                onRecordRectTap?(idx, records[idx])
+            }
+        }
+        rowTapCandidateIndex = nil
+        rowTapCandidateUUID = nil
+        rowTapHasDragged = false
+
         super.mouseUp(with: event)
     }
     
@@ -5558,6 +5680,16 @@ class EventListDrawViewMac: NSView {
             let loc = convert(event.locationInWindow, from: nil)
             updateLineState(pointerId: 0, pointScreen: loc)
             return
+        }
+
+        // mouseDown 起手在行矩形：若拖动超过阈值，则取消 click 语义
+        if rowTapCandidateIndex != nil, !rowTapHasDragged {
+            let loc = convert(event.locationInWindow, from: nil)
+            let dx = loc.x - rowTapBeginPoint.x
+            let dy = loc.y - rowTapBeginPoint.y
+            if abs(dx) > rowTapMoveThreshold || abs(dy) > rowTapMoveThreshold {
+                rowTapHasDragged = true
+            }
         }
         
         // 缩放进行中：不允许同时滚动
