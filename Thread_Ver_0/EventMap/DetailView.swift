@@ -20,7 +20,32 @@ import AppKit
 final class DetailDrawLayer: CALayer {
     override init() {
         super.init()
+        commonInit()
+    }
+
+    override init(layer: Any) {
+        super.init(layer: layer)
+        commonInit()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        commonInit()
+    }
+    
+    private func commonInit() {
         needsDisplayOnBoundsChange = true
+        
+        // 禁用隐式动画（根因修复）：
+        // DetailView 在拖拽分割线时会频繁更新 drawLayer.frame（本质是 bounds/position）。
+        // drawLayer 作为手动添加的 CALayer 子层，默认会走 CoreAnimation 的隐式 actions，
+        // 造成“绿色区域追帧扩张/不能即时铺满”。
+        actions = [
+            "bounds": NSNull(),
+            "position": NSNull(),
+            "contents": NSNull()
+        ]
+        
         contentsScale = {
             #if os(iOS)
             return UIScreen.main.scale
@@ -30,27 +55,17 @@ final class DetailDrawLayer: CALayer {
         }()
     }
 
-    override init(layer: Any) {
-        super.init(layer: layer)
-        needsDisplayOnBoundsChange = true
-    }
-
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        needsDisplayOnBoundsChange = true
-    }
-
     override func draw(in ctx: CGContext) {
         let rect = bounds
         guard rect.width > 1, rect.height > 1 else { return }
 
         // background
         #if os(iOS)
-        let bg = UIColor.secondarySystemBackground.cgColor
+        let bg = UIColor.systemGreen.cgColor
         let textColor = UIColor.label
         let font = UIFont.systemFont(ofSize: 16, weight: .semibold)
         #elseif os(macOS)
-        let bg = NSColor.windowBackgroundColor.withAlphaComponent(0.95).cgColor
+        let bg = NSColor.systemGreen.cgColor
         let textColor = NSColor.labelColor
         let font = NSFont.systemFont(ofSize: 16, weight: .semibold)
         #endif
@@ -100,8 +115,12 @@ final class DetailView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        drawLayer.removeAllAnimations()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         drawLayer.contentsScale = UIScreen.main.scale
         drawLayer.frame = bounds
+        CATransaction.commit()
         drawLayer.setNeedsDisplay()
     }
 }
@@ -133,8 +152,12 @@ final class DetailView: NSView {
 
     override func layout() {
         super.layout()
+        drawLayer.removeAllAnimations()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         drawLayer.contentsScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
         drawLayer.frame = bounds
+        CATransaction.commit()
         drawLayer.setNeedsDisplay()
     }
 }
