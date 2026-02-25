@@ -15,6 +15,7 @@ struct RecordEditSheet: View {
     @Environment(\.dismiss) private var dismiss
     
     @State private var selectedType: Record.RecordType
+    @State private var selectedDate: Date
     @State private var detailText: String
     @State private var attachments: [AttachmentRef]
 
@@ -23,12 +24,14 @@ struct RecordEditSheet: View {
 
     #if os(iOS)
     @State private var isPhotoPickerPresented: Bool = false
+    @State private var isSecondsTimePickerPresented: Bool = false
     #endif
     
     init(record: Record, onDone: @escaping () -> Void) {
         self.record = record
         self.onDone = onDone
         _selectedType = State(initialValue: record.type)
+        _selectedDate = State(initialValue: Self.parseRecordTime(record.time) ?? Date())
         _detailText = State(initialValue: record.detail)
         _attachments = State(initialValue: record.attachments ?? [])
     }
@@ -45,13 +48,55 @@ struct RecordEditSheet: View {
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                     }
+                    #if os(iOS)
                     HStack {
                         Text("时间")
                         Spacer()
-                        Text(record.time)
+                        Button {
+                            selectedDate = Date()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "clock.arrow.circlepath")
+                                Text("复位")
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+
+                    Button {
+                        isSecondsTimePickerPresented = true
+                    } label: {
+                        HStack {
+                            Text("选择")
+                            Spacer()
+                            Text(formatDateToRecordTime(selectedDate))
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .sheet(isPresented: $isSecondsTimePickerPresented) {
+                        SecondsDateTimePickerSheet(selection: $selectedDate)
+                    }
+                    #else
+                    HStack {
+                        Text("时间")
+                        Spacer()
+                        Text(formatDateToRecordTime(selectedDate))
                             .font(.footnote)
                             .foregroundColor(.secondary)
                     }
+                    DatePicker(
+                        "",
+                        selection: $selectedDate,
+                        displayedComponents: [.date, .hourAndMinute]
+                    )
+                    .datePickerStyle(.compact)
+                    .labelsHidden()
+                    #endif
                     Picker("类型", selection: $selectedType) {
                         Text("cue").tag(Record.RecordType.cue)
                         Text("move").tag(Record.RecordType.move)
@@ -159,7 +204,7 @@ struct RecordEditSheet: View {
             if let idx = records.firstIndex(where: { $0.uuid == record.uuid }) {
                 let updated = Record(
                     uuid: record.uuid,
-                    time: record.time,
+                    time: formatDateToRecordTime(selectedDate),
                     type: selectedType,
                     detail: detailText,
                     preceding: record.preceding,
@@ -171,7 +216,7 @@ struct RecordEditSheet: View {
                 // 若未找到，追加为新记录（容错）
                 let updated = Record(
                     uuid: record.uuid,
-                    time: record.time,
+                    time: formatDateToRecordTime(selectedDate),
                     type: selectedType,
                     detail: detailText,
                     preceding: record.preceding,
@@ -276,10 +321,23 @@ struct RecordEditSheet: View {
     #endif
     
     private func currentTimestamp() -> String {
+        formatDateToRecordTime(Date())
+    }
+
+    /// 与“记录表单（RecordFormView）”保持一致：yyyyMMdd_HHmmss（en_US_POSIX）
+    private func formatDateToRecordTime(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd_HHmmss"
-        return formatter.string(from: Date())
+        return formatter.string(from: date)
+    }
+
+    /// 解析 Record.time（yyyyMMdd_HHmmss）为 Date；失败返回 nil
+    private static func parseRecordTime(_ time: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd_HHmmss"
+        return formatter.date(from: time)
     }
 
     /// 附件ID：避免同秒冲突
