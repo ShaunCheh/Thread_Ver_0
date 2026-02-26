@@ -164,6 +164,9 @@ struct EventList: View {
         .sheet(item: $editingRecord) { record in
             RecordEditSheet(record: record) {
                 Debugger.log("🧵 编辑完成，记录 uuid=\(record.uuid)")
+                DispatchQueue.main.async {
+                    self.onRefreshRequested?()
+                }
             }
         }
         #elseif os(macOS)

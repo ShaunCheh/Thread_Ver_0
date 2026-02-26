@@ -26,6 +26,9 @@ struct RecordEditSheet: View {
     @State private var isPhotoPickerPresented: Bool = false
     @State private var isSecondsTimePickerPresented: Bool = false
     #endif
+
+    @State private var isSaveErrorAlertPresented: Bool = false
+    @State private var saveErrorMessage: String = ""
     
     init(record: Record, onDone: @escaping () -> Void) {
         self.record = record
@@ -164,6 +167,11 @@ struct RecordEditSheet: View {
                 }
             }
         }
+        .alert("保存失败", isPresented: $isSaveErrorAlertPresented) {
+            Button("确定", role: .cancel) { }
+        } message: {
+            Text(saveErrorMessage)
+        }
     }
     
     // 保存改动到文件夹下 defaultStore1.txt，并关闭
@@ -171,11 +179,13 @@ struct RecordEditSheet: View {
         switch persistEdits() {
         case .success:
             Debugger.success("🧵 记录保存成功 uuid=\(record.uuid)")
+            onDone()
+            dismiss()
         case .failure(let error):
             Debugger.error("🧵 记录保存失败: \(error.localizedDescription)")
+            saveErrorMessage = error.localizedDescription
+            isSaveErrorAlertPresented = true
         }
-        onDone()
-        dismiss()
     }
     
     // 将当前编辑状态写回 defaultStore1.txt
